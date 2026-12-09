@@ -9,6 +9,9 @@ struct FoundationModelsBridgeApp: App {
             ContentView()
                 .environment(bridge)
                 .onOpenURL { bridge.open($0) }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    bridge.refresh()
+                }
         }
         .windowResizability(.contentSize)
     }

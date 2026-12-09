@@ -1,4 +1,3 @@
-import AppKit
 import Approvals
 import Foundation
 import FoundationModels
@@ -38,14 +37,6 @@ final class Bridge {
     private let host = Bundle.main.url(forAuxiliaryExecutable: "foundation-models-bridge-host")!
 
     init() {
-        // The user may install a browser or turn on Apple Intelligence while the app is open.
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.didBecomeActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
-        }
         // Browsers would keep the host's path, so it mustn't be a disk image or a Gatekeeper translocation.
         let path = Bundle.main.bundlePath
         guard !path.hasPrefix("/Volumes/"), !path.contains("/AppTranslocation/") else {
@@ -63,7 +54,8 @@ final class Bridge {
         register()
     }
 
-    private func refresh() {
+    /// Picks up a browser installed, or Apple Intelligence turned on, while the app was open.
+    func refresh() {
         model = SystemLanguageModel.default.availability
         if failure == nil { register() }
     }
