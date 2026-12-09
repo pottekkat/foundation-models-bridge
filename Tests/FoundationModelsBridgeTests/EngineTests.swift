@@ -178,6 +178,7 @@ struct EngineTests {
         #expect(Array(kinds[1...3]) == ["prompt", "response", "calls [\"c1\"]"])
         #expect(kinds[4].hasPrefix("output c1") && kinds[4].contains("The tool failed: Down"))
         #expect(kinds[5] == "prompt")
+        #expect(Engine.responseText(in: transcript) == "Checking.")
     }
 
     @Test func rejectsToolCallArgumentsThatArentJSON() async throws {

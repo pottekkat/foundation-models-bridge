@@ -206,6 +206,7 @@ public actor Engine {
         let text: String
         var streamed = ""
         var toolCalls: [ToolCall] = []
+        let historyCount = session.transcript.count
         do {
             text = try await respond(
                 to: prompt,
@@ -218,7 +219,7 @@ public actor Engine {
             )
         } catch let error as LanguageModelSession.ToolCallError where error.underlyingError is PageTool.Stop {
             try Task.checkCancellation()
-            text = streamed
+            text = generation.stream ? streamed : Self.responseText(in: session.transcript.dropFirst(historyCount))
             toolCalls = Self.lastToolCalls(in: session.transcript)
         }
         let entries = session.transcript.filter { !Self.isContinuation($0) }
@@ -347,6 +348,17 @@ extension Engine {
             }
         }
         return []
+    }
+
+    /// The text of any response entries added during this turn, for when a
+    /// non-streaming generation stops at a tool call after emitting text.
+    static func responseText(in entries: some Sequence<Transcript.Entry>) -> String {
+        entries.compactMap { entry -> String? in
+            guard case .response(let response) = entry else { return nil }
+            return response.segments.compactMap { segment in
+                if case .text(let text) = segment { text.content } else { nil }
+            }.joined()
+        }.joined()
     }
 }
 

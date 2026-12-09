@@ -45,11 +45,14 @@ async function png(image) {
   const context = /** @type {OffscreenCanvasRenderingContext2D} */ (
     canvas.getContext('2d')
   );
-  if (image instanceof ImageData) {
+  if (typeof ImageData === 'function' && image instanceof ImageData) {
     context.putImageData(image, 0, 0);
   } else {
-    context.drawImage(image, 0, 0);
-    image.close();
+    try {
+      context.drawImage(image, 0, 0);
+    } finally {
+      image.close();
+    }
   }
   const blob = await canvas.convertToBlob({ type: 'image/png' });
   return new Uint8Array(await blob.arrayBuffer());
