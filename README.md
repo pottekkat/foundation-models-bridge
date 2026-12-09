@@ -98,6 +98,16 @@ const LanguageModel =
     : AppleModel;
 ```
 
+If your code already uses Chrome's global `LanguageModel`, import the polyfill
+once instead. It defines `globalThis.LanguageModel` in browsers that have no
+built-in model, such as Brave, and leaves Chrome's alone:
+
+```js
+import 'foundation-models-bridge/polyfill';
+
+const session = await LanguageModel.create();
+```
+
 The library is plain ES modules with no dependencies. Extensions can't import
 from `node_modules`, so bundle your code with esbuild, Rollup, Vite or a
 similar tool, as the [example](examples/popup) does.

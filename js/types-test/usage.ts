@@ -54,3 +54,6 @@ new LanguageModel();
 await session.prompt([{ role: 'tool', content: 'x' }]);
 
 export { availability, reply, pattern, usage, left };
+
+// The polyfill only has side effects.
+await import('foundation-models-bridge/polyfill');

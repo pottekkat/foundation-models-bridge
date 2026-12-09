@@ -27,14 +27,21 @@
     "./relay": {
       "types": "./relay.d.ts",
       "default": "./src/relay.js"
+    },
+    "./polyfill": {
+      "types": "./polyfill.d.ts",
+      "default": "./src/polyfill.js"
     }
   },
   "files": [
     "src",
     "index.d.ts",
-    "relay.d.ts"
+    "relay.d.ts",
+    "polyfill.d.ts"
   ],
-  "sideEffects": false,
+  "sideEffects": [
+    "./src/polyfill.js"
+  ],
   "scripts": {
     "test": "node --test --import ./test/setup.js",
     "format": "prettier --write .",
