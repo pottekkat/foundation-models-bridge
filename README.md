@@ -286,9 +286,10 @@ with these differences:
   `\d` and `\w`, but not character classes such as `[a-z]`, anchors inside
   the pattern, lookarounds or `\b`. A leading `^` and a trailing `$` are
   fine: the model always writes a whole match, so the bridge drops them. In
-  `^a|b$` that leaves `a|b`, and either reply still matches the original. The model follows the pattern's source and ignores its flags, and the
-  reply is then checked against the whole `RegExp`, so with `i` the model
-  writes the pattern's own case.
+  `^a|b$` that leaves `a|b`, and either reply still matches the original. The
+  model follows the pattern's source and ignores its flags, and the reply is
+  then checked against the whole `RegExp`, so with `i` the model writes the
+  pattern's own case.
 
 The deprecated `topK`, `temperature` and `LanguageModel.params()` work as they
 do in Chrome extensions. Apple publishes no defaults or limits for them, so
