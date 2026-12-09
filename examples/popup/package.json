@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild popup.js --bundle --format=esm --outdir=dist"
+  },
+  "dependencies": {
+    "foundation-models-bridge": "file:../../js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

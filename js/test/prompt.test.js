@@ -1,0 +1,224 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import {
+  canonicalize,
+  checkMatch,
+  params,
+  responseConstraint,
+  validateOptions
+} from '../src/prompt.js';
+
+const rejectsWith = (name) => (error) => error.name === name;
+
+test('a string becomes one user message', () => {
+  assert.deepEqual(canonicalize('Hi'), [{ role: 'user', content: 'Hi' }]);
+});
+
+test('an empty list becomes one empty user message', () => {
+  assert.deepEqual(canonicalize([]), [{ role: 'user', content: '' }]);
+});
+
+test('text parts join without a separator', () => {
+  const messages = canonicalize([
+    {
+      role: 'user',
+      content: [
+        { type: 'text', value: 'foo' },
+        { type: 'text', value: 'bar' }
+      ]
+    }
+  ]);
+  assert.deepEqual(messages, [{ role: 'user', content: 'foobar' }]);
+});
+
+test('a system message must come first', () => {
+  const system = { role: 'system', content: 'Be brief.' };
+  const user = { role: 'user', content: 'Hi' };
+  assert.equal(canonicalize([system, user]).length, 2);
+  assert.throws(() => canonicalize([user, system]), TypeError);
+});
+
+test('a prefix must be the last assistant message, and is not supported', () => {
+  const prefix = { role: 'assistant', content: '{', prefix: true };
+  const user = { role: 'user', content: 'Hi' };
+  assert.throws(
+    () => canonicalize([{ ...prefix, role: 'user' }]),
+    rejectsWith('SyntaxError')
+  );
+  assert.throws(() => canonicalize([prefix, user]), rejectsWith('SyntaxError'));
+  assert.throws(
+    () => canonicalize([user, prefix]),
+    rejectsWith('NotSupportedError')
+  );
+});
+
+test('content other than text is not supported', () => {
+  const image = {
+    role: 'user',
+    content: [{ type: 'image', value: new Uint8Array() }]
+  };
+  assert.throws(() => canonicalize([image]), rejectsWith('NotSupportedError'));
+  const call = { role: 'user', content: [{ type: 'tool-call', value: {} }] };
+  assert.throws(() => canonicalize([call]), TypeError);
+});
+
+test('text content must be a string', () => {
+  const message = { role: 'user', content: [{ type: 'text', value: 1 }] };
+  assert.throws(() => canonicalize([message]), TypeError);
+});
+
+test('unknown roles are rejected', () => {
+  assert.throws(() => canonicalize([{ role: 'tool', content: '' }]), TypeError);
+});
+
+test('language tags are canonicalized and validated', () => {
+  assert.deepEqual(
+    validateOptions({
+      expectedInputs: [{ type: 'text', languages: ['EN-us', 'en-US'] }]
+    }),
+    {
+      samplingMode: 'balanced',
+      topK: params.defaultTopK,
+      temperature: params.defaultTemperature,
+      expectedInputs: [{ type: 'text', languages: ['en-US'] }],
+      expectedOutputs: undefined
+    }
+  );
+  assert.throws(
+    () =>
+      validateOptions({
+        expectedOutputs: [{ type: 'text', languages: ['not a tag'] }]
+      }),
+    RangeError
+  );
+});
+
+test('options the bridge leaves out are rejected', () => {
+  assert.throws(() => validateOptions({ samplingMode: 'wild' }), TypeError);
+  assert.throws(
+    () =>
+      validateOptions({
+        tools: [{ name: 'f', description: 'f', inputSchema: {} }]
+      }),
+    TypeError
+  );
+});
+
+test('raw sampling values leave the sampling mode null', () => {
+  const sampling = (options) => {
+    const { samplingMode, topK, temperature } = validateOptions(options);
+    return { samplingMode, topK, temperature };
+  };
+  assert.deepEqual(sampling({ topK: 10 }), {
+    samplingMode: null,
+    topK: 10,
+    temperature: params.defaultTemperature
+  });
+  assert.deepEqual(sampling({ temperature: 0 }), {
+    samplingMode: null,
+    topK: params.defaultTopK,
+    temperature: 0
+  });
+  assert.deepEqual(sampling({ samplingMode: 'creative', topK: 0 }), {
+    samplingMode: 'creative',
+    topK: params.defaultTopK,
+    temperature: params.defaultTemperature
+  });
+});
+
+test('raw sampling values are rounded down, clamped and range checked', () => {
+  const { topK, temperature } = validateOptions({
+    topK: 3.9,
+    temperature: 0.7
+  });
+  assert.equal(topK, 3);
+  assert.equal(temperature, Math.fround(0.7));
+  assert.equal(validateOptions({ topK: Infinity }).topK, params.maxTopK);
+  assert.equal(
+    validateOptions({ temperature: Infinity }).temperature,
+    params.maxTemperature
+  );
+  for (const options of [
+    { topK: 0.5 },
+    { topK: NaN },
+    { temperature: -0.1 },
+    { temperature: NaN }
+  ]) {
+    assert.throws(() => validateOptions(options), RangeError);
+  }
+});
+
+test('a response constraint is a JSON Schema or a RegExp', () => {
+  assert.deepEqual(
+    responseConstraint({ responseConstraint: { type: 'string' } }),
+    {
+      schema: '{"type":"string"}',
+      omitSchemaInput: false
+    }
+  );
+  assert.deepEqual(responseConstraint({}), {
+    schema: undefined,
+    omitSchemaInput: false
+  });
+  const regExp = /^(yes|no)$/i;
+  const constraint = responseConstraint({
+    responseConstraint: regExp,
+    omitResponseConstraintInput: true
+  });
+  assert.equal(constraint.pattern, '(yes|no)');
+  assert.notEqual(constraint.regExp, regExp);
+  assert.equal(constraint.regExp.flags, 'i');
+  assert.equal(constraint.omitSchemaInput, true);
+  assert.throws(
+    () => responseConstraint({ responseConstraint: 'string' }),
+    TypeError
+  );
+  assert.throws(
+    () => responseConstraint({ omitResponseConstraintInput: true }),
+    TypeError
+  );
+});
+
+test('only anchors at the ends of a RegExp are removed', () => {
+  const pattern = (regExp) =>
+    responseConstraint({ responseConstraint: regExp }).pattern;
+  assert.equal(pattern(/^\d+$/), '\\d+');
+  assert.equal(pattern(/a\$/), 'a\\$');
+  assert.equal(pattern(/\^a/), '\\^a');
+  // A backslash before the `$` that is itself escaped leaves an anchor.
+  assert.equal(pattern(/a\\$/), 'a\\\\');
+  assert.equal(pattern(/a\\\$/), 'a\\\\\\$');
+  assert.equal(pattern(/[^a]$/), '[^a]');
+  // Any whole match of `a|b` also matches `^a|b$`.
+  assert.equal(pattern(/^a|b$/), 'a|b');
+  checkMatch('a', /^a|b$/);
+  checkMatch('b', /^a|b$/);
+});
+
+test('a RegExp from another realm is still a RegExp', () => {
+  const regExp = vm.runInNewContext('/^(yes|no)$/i');
+  assert.equal(regExp instanceof RegExp, false);
+  const constraint = responseConstraint({ responseConstraint: regExp });
+  assert.equal(constraint.pattern, '(yes|no)');
+  assert.equal(constraint.schema, undefined);
+  assert.equal(constraint.regExp.flags, 'i');
+  // Objects that only look like one are schemas.
+  const lookalike = { source: 'a', flags: '', [Symbol.match]: true };
+  assert.equal(
+    responseConstraint({ responseConstraint: lookalike }).pattern,
+    undefined
+  );
+  assert.equal(
+    responseConstraint({ responseConstraint: RegExp.prototype }).pattern,
+    undefined
+  );
+});
+
+test('a reply that does not match the RegExp is a SyntaxError', () => {
+  checkMatch('Yes', /^(yes|no)$/i);
+  assert.throws(
+    () => checkMatch('maybe', /^(yes|no)$/),
+    rejectsWith('SyntaxError')
+  );
+});

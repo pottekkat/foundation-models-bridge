@@ -1,0 +1,14 @@
+body {
+  width: 360px;
+  font: 14px system-ui;
+}
+
+textarea {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+output {
+  display: block;
+  white-space: pre-wrap;
+}

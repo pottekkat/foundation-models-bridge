@@ -1,0 +1,50 @@
+{
+  "name": "foundation-models-bridge",
+  "version": "0.1.0",
+  "description": "Use Apple's on-device language model from Chrome extensions, through the Prompt API.",
+  "keywords": [
+    "apple-intelligence",
+    "chrome-extension",
+    "foundation-models",
+    "llm",
+    "native-messaging",
+    "prompt-api"
+  ],
+  "homepage": "https://github.com/pottekkat/foundation-models-bridge#readme",
+  "bugs": "https://github.com/pottekkat/foundation-models-bridge/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pottekkat/foundation-models-bridge.git",
+    "directory": "js"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./relay": {
+      "types": "./relay.d.ts",
+      "default": "./src/relay.js"
+    }
+  },
+  "files": [
+    "src",
+    "index.d.ts",
+    "relay.d.ts"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "test": "node --test --import ./test/setup.js",
+    "format": "prettier --write .",
+    "lint": "prettier --check .",
+    "typecheck": "tsc -p types-test",
+    "publint": "publint --strict"
+  },
+  "devDependencies": {
+    "prettier": "3.10.2",
+    "publint": "0.3.25",
+    "typescript": "7.0.2"
+  }
+}

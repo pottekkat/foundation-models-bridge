@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Foundation Models Bridge popup",
+  "version": "1.0",
+  "description": "Prompts Apple's on-device model from a popup and streams the reply.",
+  "minimum_chrome_version": "124",
+  "permissions": ["nativeMessaging"],
+  "action": { "default_popup": "popup.html" }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "foundation-models-bridge",
+  "owner": { "name": "Navendu Pottekkat" },
+  "plugins": [
+    {
+      "name": "foundation-models-bridge",
+      "description": "Adds Apple's on-device language model to Chrome extensions.",
+      "source": "./",
+      "skills": ["./skills/foundation-models-bridge"]
+    }
+  ]
+}

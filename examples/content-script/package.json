@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild background.js options.js --bundle --format=esm --outdir=dist && esbuild content.js --bundle --format=iife --outdir=dist"
+  },
+  "dependencies": {
+    "foundation-models-bridge": "file:../../js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
