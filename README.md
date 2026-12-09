@@ -20,23 +20,45 @@ console.log(await session.prompt('Why is the sky blue?'));
 
 Prompts and replies stay on the Mac. Nothing goes over the network.
 
+I built this because Chrome's Prompt API runs Gemini Nano, which ships only
+with Chrome. Brave and most other Chromium browsers have no built-in model,
+yet every Mac with Apple Intelligence already has one on disk. The bridge lets
+an extension use it through the same API.
+
 ## Requirements
 
 - A Mac with Apple silicon, macOS 26.4 or later, and Apple Intelligence turned
-  on in System Settings
+  on in System Settings. Image input and tool calling need macOS 27.
 - Chrome 124 or later, or another Chromium browser: Brave, Edge, Vivaldi, Arc
   or Helium, including their beta, dev and nightly builds where they have
   them
 
 ## Install the app
 
-Download the latest release from
-[Releases](https://github.com/pottekkat/foundation-models-bridge/releases), move
-it to Applications and open it once. The app registers itself with every
-supported browser it finds, then shows which extensions you have approved.
+Download `FoundationModelsBridge.zip` from
+[Releases](https://github.com/pottekkat/foundation-models-bridge/releases),
+unzip it and move Foundation Models Bridge to your Applications folder.
 
-To build it yourself, open `App/FoundationModelsBridge.xcodeproj` in Xcode 27
-or later and run the `FoundationModelsBridge` scheme.
+The app isn't notarized, because the project has no Apple Developer ID, so
+macOS refuses to open it as downloaded. Clear the quarantine flag that the
+download added, once:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Foundation Models Bridge.app"
+```
+
+The `-r` matters: it also clears the flag on the host inside the app, which
+your browser starts on its own. To check the download first, put the `.sha256`
+file from the release next to the zip and run
+`shasum -a 256 -c FoundationModelsBridge.zip.sha256`.
+
+Then open the app once. It registers itself with every supported browser it
+finds and shows which extensions you have approved.
+
+If you'd rather not run a downloaded app, build it yourself: open
+`App/FoundationModelsBridge.xcodeproj` in Xcode 27 or later and run the
+`FoundationModelsBridge` scheme. macOS doesn't quarantine what you build, so
+there's no flag to clear.
 
 A browser installed after the app is picked up the next time you switch to the
 app.
@@ -350,6 +372,9 @@ Build the app:
 ```sh
 xcodebuild -project App/FoundationModelsBridge.xcodeproj -scheme FoundationModelsBridge build
 ```
+
+Pushing a `v*` tag builds the app ad hoc signed, zips it and drafts a GitHub
+release with the zip and its SHA-256 checksum.
 
 ## License
 

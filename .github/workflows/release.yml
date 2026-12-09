@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  app:
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift test
+      # Signed ad hoc: the project has no Developer ID, so the app isn't
+      # notarized and users clear the quarantine flag once, as the README says.
+      - run: >
+          xcodebuild build
+          -project App/FoundationModelsBridge.xcodeproj
+          -scheme FoundationModelsBridge
+          -configuration Release
+          -derivedDataPath build
+      - name: Package
+        run: |
+          cd build/Build/Products/Release
+          codesign --verify --deep --strict "Foundation Models Bridge.app"
+          ditto -c -k --keepParent "Foundation Models Bridge.app" "$GITHUB_WORKSPACE/FoundationModelsBridge.zip"
+          cd "$GITHUB_WORKSPACE"
+          shasum -a 256 FoundationModelsBridge.zip > FoundationModelsBridge.zip.sha256
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME"
+          --draft --verify-tag --generate-notes
+          FoundationModelsBridge.zip FoundationModelsBridge.zip.sha256
