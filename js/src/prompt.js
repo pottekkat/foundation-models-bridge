@@ -1,4 +1,5 @@
 import { base64, readImage } from './image.js';
+import { callFields, errorFields, successFields } from './tools.js';
 
 const roles = new Set(['system', 'user', 'assistant']);
 const contentTypes = new Set([
@@ -19,10 +20,14 @@ const samplingModes = new Set([
 ]);
 
 /**
- * Text, or an image as base64. Until `encodeImages()` reads it, an image's
- * value is a promise of its bytes.
- * @typedef {{ type: 'text', value: string } | { type: 'image', value: string }} Content
+ * Content as the host takes it. An image is base64, though until
+ * `encodeImages()` reads it, its value is a promise of its bytes. Tool call
+ * arguments and object results are JSON text.
+ * @typedef {{ callId: string, name: string, arguments: string }} ToolCall
+ * @typedef {{ callId: string, name: string, result: { type: 'text' | 'object', value: string }[] } | { callId: string, name: string, errorMessage: string }} ToolResponse
+ * @typedef {{ type: 'text', value: string } | { type: 'image', value: string } | { type: 'tool-call', value: ToolCall } | { type: 'tool-response', value: ToolResponse }} Content
  * @typedef {{ role: 'system' | 'user' | 'assistant', content: string | Content[] }} Message
+ * @typedef {{ name: string, description: string, inputSchema: string }} Tool
  */
 
 /**
@@ -40,8 +45,9 @@ export const params = Object.freeze({
 
 /**
  * Validates the options `create()` and `availability()` share. Returns the
- * sampling mode, top K and temperature, and the expected inputs and outputs
- * with their language tags canonicalized.
+ * sampling mode, top K and temperature, the expected inputs and outputs with
+ * their language tags canonicalized, and the tools with each input schema as
+ * JSON text.
  * @param {object} options
  */
 export function validateOptions(options) {
@@ -54,7 +60,77 @@ export function validateOptions(options) {
   ) {
     throw new TypeError('Tools need a "tool-call" expected output.');
   }
-  return { ...sampling(options), expectedInputs, expectedOutputs };
+  return {
+    ...sampling(options),
+    expectedInputs,
+    expectedOutputs,
+    tools: validateTools(tools)
+  };
+}
+
+/**
+ * Follows the Prompt API's checks on tools: unique names, a description, and
+ * an input schema for an object.
+ * @returns {Tool[]}
+ */
+function validateTools(tools) {
+  const names = new Set();
+  return tools.map((tool) => {
+    if (tool === null || typeof tool !== 'object') {
+      throw new TypeError('A tool must be an object.');
+    }
+    const { name, description, inputSchema } = tool;
+    if (name === undefined || description === undefined) {
+      throw new TypeError('A tool needs a name and a description.');
+    }
+    if (`${name}` === '') throw new TypeError("A tool's name can't be empty.");
+    if (names.has(`${name}`)) {
+      throw new TypeError(`Two tools are named "${name}".`);
+    }
+    names.add(`${name}`);
+    if (`${description}` === '') {
+      throw new TypeError("A tool's description can't be empty.");
+    }
+    if (inputSchema === null || typeof inputSchema !== 'object') {
+      throw new TypeError(`The input schema of "${name}" must be an object.`);
+    }
+    if (inputSchema.type !== 'object') {
+      throw new TypeError(
+        `The input schema of "${name}" must have the type "object".`
+      );
+    }
+    const { properties, required } = inputSchema;
+    if (
+      properties !== undefined &&
+      (properties === null || typeof properties !== 'object')
+    ) {
+      throw new TypeError(`The properties of "${name}" must be an object.`);
+    }
+    if (required !== undefined && !Array.isArray(required)) {
+      throw new TypeError(`The required list of "${name}" must be an array.`);
+    }
+    return {
+      name: `${name}`,
+      description: `${description}`,
+      inputSchema: json(inputSchema, TypeError)
+    };
+  });
+}
+
+/** Serializes `value` to JSON text, throwing `error` when it can't. */
+function json(value, error) {
+  let text;
+  try {
+    text = JSON.stringify(value);
+  } catch {
+    text = undefined;
+  }
+  if (text === undefined) {
+    throw error === TypeError
+      ? new TypeError("A value can't be serialized to JSON.")
+      : new DOMException("A value can't be serialized to JSON.", error);
+  }
+  return text;
 }
 
 /**
@@ -107,8 +183,8 @@ function expectations(list) {
 
 /**
  * Turns a prompt into a list of messages. Content is a string unless it has
- * images. Follows "validate and canonicalize a prompt" from the Prompt API,
- * and rejects what the bridge can't send: audio, tool calls and prefilled
+ * images or tool content. Follows "validate and canonicalize a prompt" from
+ * the Prompt API, and rejects what the bridge can't send: audio and prefilled
  * responses. Starts reading images, which `encodeImages()` finishes.
  * @param {unknown} input
  * @param {Set<string>} [inputTypes] The session's expected input types.
@@ -178,7 +254,7 @@ function canonicalizeMessage(message, isLast, hasAppendedInput, inputTypes) {
 }
 
 /**
- * Joins adjacent text, and returns plain text when there are no images.
+ * Joins adjacent text, and returns plain text when there's nothing else.
  * @param {Content[]} parts
  */
 function joinText(parts) {
@@ -211,9 +287,11 @@ function contentPart(part, role, inputTypes) {
     throw new TypeError('Only the user can send tool responses.');
   }
   if (type === 'image') return imagePart(value, role, inputTypes);
+  if (type === 'tool-call') return toolCallPart(value, inputTypes);
+  if (type === 'tool-response') return toolResponsePart(value, inputTypes);
   if (type !== 'text') {
     throw new DOMException(
-      `The bridge supports text and images, not "${type}".`,
+      `The bridge supports text, images and tools, not "${type}".`,
       'NotSupportedError'
     );
   }
@@ -240,6 +318,80 @@ function imagePart(value, role, inputTypes) {
   // The prompt may be aborted before anything waits for the image.
   bytes.catch(() => {});
   return { type: 'image', value: bytes };
+}
+
+function expectInput(type, inputTypes) {
+  if (!inputTypes.has(type)) {
+    throw new DOMException(
+      `This content needs a "${type}" expected input when the session is created.`,
+      'NotSupportedError'
+    );
+  }
+}
+
+/**
+ * A tool call in the assistant's history, with its arguments as JSON text.
+ * @returns {Content}
+ */
+function toolCallPart(value, inputTypes) {
+  expectInput('tool-call', inputTypes);
+  const call = callFields(value);
+  if (!call) {
+    throw new TypeError('A tool call must be a LanguageModelToolCall.');
+  }
+  if (Array.isArray(call.arguments)) {
+    throw new DOMException(
+      "A tool call's arguments can't be an array.",
+      'DataError'
+    );
+  }
+  return {
+    type: 'tool-call',
+    value: {
+      callId: call.callId,
+      name: call.name,
+      arguments: json(call.arguments ?? {}, 'DataError')
+    }
+  };
+}
+
+/**
+ * A tool's result or error. Object results become JSON text. The model can't
+ * take images or audio from a tool.
+ * @returns {Content}
+ */
+function toolResponsePart(value, inputTypes) {
+  expectInput('tool-response', inputTypes);
+  const failure = errorFields(value);
+  if (failure) return { type: 'tool-response', value: failure };
+  const success = successFields(value);
+  if (!success) {
+    throw new TypeError(
+      'A tool response must be a LanguageModelToolSuccess or a LanguageModelToolError.'
+    );
+  }
+  const result = success.result.map(({ type, value }) => {
+    if (type === 'image' || type === 'audio') {
+      throw new DOMException(
+        `A tool result can't include ${type}.`,
+        'NotSupportedError'
+      );
+    }
+    if (type === 'text') {
+      if (typeof value !== 'string') {
+        throw new TypeError('A text tool result must be a string.');
+      }
+      return { type, value };
+    }
+    if (value === null || typeof value !== 'object') {
+      throw new TypeError('An object tool result must be an object.');
+    }
+    return { type, value: json(value, 'DataError') };
+  });
+  return {
+    type: 'tool-response',
+    value: { callId: success.callId, name: success.name, result }
+  };
 }
 
 /**

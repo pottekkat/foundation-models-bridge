@@ -103,6 +103,102 @@ struct EngineTests {
         )
     }
 
+    @Test func decodesToolContentAndDeclarations() throws {
+        let json =
+            #"[{"role": "assistant", "content": [{"type": "tool-call", "value": {"callId": "c1", "name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]}, {"role": "user", "content": [{"type": "tool-response", "value": {"callId": "c1", "name": "get_weather", "result": [{"type": "text", "value": "Sunny"}, {"type": "object", "value": "{\"c\": 22}"}]}}, {"type": "tool-response", "value": {"callId": "c2", "name": "get_weather", "errorMessage": "Down"}}]}]"#
+        #expect(
+            try JSONDecoder().decode([Message].self, from: Data(json.utf8)) == [
+                Message(
+                    role: .assistant,
+                    content: [.toolCall(ToolCall(callId: "c1", name: "get_weather", arguments: #"{"city": "Paris"}"#))]
+                ),
+                Message(
+                    role: .user,
+                    content: [
+                        .toolResponse(
+                            ToolResponse(
+                                callId: "c1",
+                                name: "get_weather",
+                                outcome: .success(["Sunny", #"{"c": 22}"#])
+                            )
+                        ),
+                        .toolResponse(ToolResponse(callId: "c2", name: "get_weather", outcome: .failure("Down"))),
+                    ]
+                ),
+            ]
+        )
+        let request = try JSONDecoder().decode(
+            Request.self,
+            from: Data(
+                #"{"id": "1", "cmd": "generate", "stream": false, "messages": [], "tools": [{"name": "t", "description": "d", "inputSchema": "{\"type\": \"object\"}"}]}"#
+                    .utf8
+            )
+        )
+        guard case .generate(let generation) = request.command else {
+            Issue.record("Expected a generation, got \(request.command)")
+            return
+        }
+        #expect(generation.tools == [ToolDeclaration(name: "t", description: "d", inputSchema: #"{"type": "object"}"#)])
+    }
+
+    @Test func buildsATranscriptWithToolCallsAndOutput() throws {
+        let tool = try PageTool(
+            ToolDeclaration(name: "get_weather", description: "Gets the weather.", inputSchema: #"{"type": "object"}"#)
+        )
+        let transcript = try Conversation([
+            Message(role: .user, content: "Weather in Paris?"),
+            Message(
+                role: .assistant,
+                content: [
+                    .text("Checking."),
+                    .toolCall(ToolCall(callId: "c1", name: "get_weather", arguments: #"{"city": "Paris"}"#)),
+                ]
+            ),
+            Message(
+                role: .user,
+                content: [
+                    .toolResponse(ToolResponse(callId: "c1", name: "get_weather", outcome: .failure("Down"))),
+                    .text("Thanks."),
+                ]
+            ),
+        ])
+        .transcript(tools: [Transcript.ToolDefinition(tool: tool)])
+        let kinds = transcript.map { entry -> String in
+            switch entry {
+            case .instructions(let instructions): "instructions \(instructions.toolDefinitions.map(\.name))"
+            case .prompt: "prompt"
+            case .response: "response"
+            case .toolCalls(let calls): "calls \(calls.map(\.id))"
+            case .toolOutput(let output): "output \(output.id) \(output.segments)"
+            default: "other"
+            }
+        }
+        #expect(kinds.count == 6, "\(kinds)")
+        #expect(kinds.first == "instructions [\"get_weather\"]")
+        #expect(Array(kinds[1...3]) == ["prompt", "response", "calls [\"c1\"]"])
+        #expect(kinds[4].hasPrefix("output c1") && kinds[4].contains("The tool failed: Down"))
+        #expect(kinds[5] == "prompt")
+    }
+
+    @Test func rejectsToolCallArgumentsThatArentJSON() async throws {
+        let events = try await send(
+            #"{"id": "1", "cmd": "countTokens", "messages": [{"role": "assistant", "content": [{"type": "tool-call", "value": {"callId": "c", "name": "t", "arguments": "{nope"}}]}]}"#
+        )
+        #expect(events == [.error(id: "1", BridgeError(.data, "The arguments of a tool call aren't valid JSON."))])
+    }
+
+    @Test func rejectsToolSchemasAppleCantExpress() async throws {
+        let events = try await send(
+            #"{"id": "1", "cmd": "countTokens", "messages": [], "tools": [{"name": "t", "description": "d", "inputSchema": "{\"type\": \"object\", \"properties\": {\"a\": {\"type\": \"string\", \"format\": \"email\"}}}"}]}"#
+        )
+        guard case .error(_, let error) = events.last else {
+            Issue.record("Expected an error, got \(events)")
+            return
+        }
+        #expect(error.name == .notSupported)
+        #expect(error.message.hasPrefix("The input schema of t isn't supported"))
+    }
+
     @Test func rejectsImagesThatArentBase64() async throws {
         let events = try await send(
             #"{"id": "1", "cmd": "countTokens", "messages": [{"role": "user", "content": [{"type": "image", "value": "not base64!"}]}]}"#
@@ -136,8 +232,17 @@ struct EngineTests {
                 == #"{"id":"1","type":"result","value":{"contextWindow":4096,"protocol":1}}"#
         )
         #expect(
-            try json(.result(id: "1", .generation(text: "Hi", usage: 12)))
+            try json(.result(id: "1", .generation(text: "Hi", toolCalls: [], usage: 12)))
                 == #"{"id":"1","type":"result","value":{"text":"Hi","usage":12}}"#
+        )
+        #expect(
+            try json(
+                .result(
+                    id: "1",
+                    .generation(text: "", toolCalls: [ToolCall(callId: "c", name: "t", arguments: "{}")], usage: 9)
+                )
+            )
+                == #"{"id":"1","type":"result","value":{"text":"","toolCalls":[{"arguments":"{}","callId":"c","name":"t"}],"usage":9}}"#
         )
         #expect(try json(.result(id: "1", .done)) == #"{"id":"1","type":"result","value":null}"#)
         #expect(
@@ -187,7 +292,7 @@ struct EngineTests {
         @Test func streamsChunksThatAddUpToTheResult() async throws {
             let events = try await send(generate(id: "g", stream: true, prompt: "Write three sentences about the sea."))
 
-            guard case .result(_, .generation(let text, let usage)) = events.last else {
+            guard case .result(_, .generation(let text, _, let usage)) = events.last else {
                 Issue.record("Expected a result, got \(events)")
                 return
             }
@@ -224,7 +329,7 @@ struct EngineTests {
                 generate(id: "g", stream: false, prompt: "What is 2 + 2?", extra: #", "schema": "\#(schema)""#)
             )
 
-            guard case .result(_, .generation(let text, _)) = events.last else {
+            guard case .result(_, .generation(let text, _, _)) = events.last else {
                 Issue.record("Expected a result, got \(events)")
                 return
             }
@@ -239,7 +344,7 @@ struct EngineTests {
                     with: #""topK": 5, "temperature": 0.5"#
                 )
             let events = try await send(message)
-            guard case .result(_, .generation(let text, _)) = events.last else {
+            guard case .result(_, .generation(let text, _, _)) = events.last else {
                 Issue.record("Expected a result, got \(events)")
                 return
             }
@@ -250,7 +355,7 @@ struct EngineTests {
             let events = try await send(
                 generate(id: "g", stream: true, prompt: "Is the sky blue?", extra: #", "pattern": "yes|no""#)
             )
-            guard case .result(_, .generation(let text, _)) = events.last else {
+            guard case .result(_, .generation(let text, _, _)) = events.last else {
                 Issue.record("Expected a result, got \(events)")
                 return
             }
@@ -303,7 +408,7 @@ struct EngineTests {
             let events = try await send(
                 #"{"id": "g", "cmd": "generate", "samplingMode": "most-predictable", "stream": false, "messages": \#(messages)}"#
             )
-            guard case .result(_, .generation(let text, let usage)) = events.last else {
+            guard case .result(_, .generation(let text, _, let usage)) = events.last else {
                 Issue.record("Expected a generation, got \(events)")
                 return
             }
@@ -325,6 +430,47 @@ struct EngineTests {
                 #"{"id": "c", "cmd": "countTokens", "messages": [{"role": "user", "content": "Here is a picture."}, {"role": "assistant", "content": "Got it."}, {"role": "user", "content": "What color was the circle in the picture? Answer in one word."}]}"#
             )
             #expect(withImage > withoutImage)
+        }
+
+        @Test func stopsAtAToolCallAndContinuesWithItsResult() async throws {
+            try #require(await supportsTools, "Needs macOS 27 and a model that calls tools")
+            let tools =
+                #"[{"name": "get_weather", "description": "Gets the current weather in a city.", "inputSchema": "{\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}"}]"#
+            let ask =
+                #"{"role": "system", "content": "Use tools to answer."}, {"role": "user", "content": "What's the weather in Paris right now?"}"#
+            let events = try await send(
+                #"{"id": "g", "cmd": "generate", "samplingMode": "most-predictable", "stream": false, "tools": \#(tools), "messages": [\#(ask)]}"#
+            )
+            guard case .result(_, .generation(_, let calls, let usage)) = events.last, let call = calls.first else {
+                Issue.record("Expected a tool call, got \(events)")
+                return
+            }
+            #expect(call.name == "get_weather")
+            #expect(call.arguments.contains("Paris"))
+            #expect(usage > 0)
+
+            let arguments = call.arguments.replacingOccurrences(of: "\"", with: "\\\"")
+            let history =
+                #"\#(ask), {"role": "assistant", "content": [{"type": "tool-call", "value": {"callId": "\#(call.callId)", "name": "get_weather", "arguments": "\#(arguments)"}}]}, {"role": "user", "content": [{"type": "tool-response", "value": {"callId": "\#(call.callId)", "name": "get_weather", "result": [{"type": "text", "value": "Thunderstorms, 31 degrees Celsius."}]}}]}"#
+            let answer = try await send(
+                #"{"id": "g2", "cmd": "generate", "samplingMode": "most-predictable", "stream": true, "tools": \#(tools), "messages": [\#(history)]}"#
+            )
+            let text = answer.compactMap { if case .chunk(_, let text) = $0 { text } else { nil } }.joined()
+            #expect(text.contains("31") || text.lowercased().contains("thunder"), "\(answer)")
+            guard case .result(_, .generation(_, let more, _)) = answer.last else {
+                Issue.record("Expected a generation, got \(answer)")
+                return
+            }
+            #expect(more.isEmpty)
+        }
+
+        private var supportsTools: Bool {
+            get async throws {
+                let events = try await send(
+                    #"{"id": "a", "cmd": "availability", "options": {"expectedOutputs": [{"type": "tool-call"}]}}"#
+                )
+                return events == [.result(id: "a", .availability(.available))]
+            }
         }
 
         private var supportsImages: Bool {

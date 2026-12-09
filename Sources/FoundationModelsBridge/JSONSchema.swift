@@ -26,11 +26,11 @@ enum JSONSchema {
         return try GenerationSchema(root: root, dependencies: [])
     }
 
-    static func generationSchema(from source: String) throws -> GenerationSchema {
+    static func generationSchema(from source: String, name: String = "Response") throws -> GenerationSchema {
         let root = try JSONValue(parsing: source)
         let definitions = (root["$defs"] ?? root["definitions"])?.members ?? []
         return try GenerationSchema(
-            root: convert(root, name: "Response"),
+            root: convert(root, name: name),
             dependencies: definitions.map { try convert($0.value, name: $0.key) }
         )
     }

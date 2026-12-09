@@ -9,6 +9,11 @@ import {
   responseConstraint,
   validateOptions
 } from '../src/prompt.js';
+import {
+  LanguageModelToolCall,
+  LanguageModelToolError,
+  LanguageModelToolSuccess
+} from '../src/tools.js';
 
 const rejectsWith = (name) => (error) => error.name === name;
 
@@ -83,7 +88,8 @@ test('language tags are canonicalized and validated', () => {
       topK: params.defaultTopK,
       temperature: params.defaultTemperature,
       expectedInputs: [{ type: 'text', languages: ['en-US'] }],
-      expectedOutputs: undefined
+      expectedOutputs: undefined,
+      tools: []
     }
   );
   assert.throws(
@@ -97,13 +103,248 @@ test('language tags are canonicalized and validated', () => {
 
 test('options the bridge leaves out are rejected', () => {
   assert.throws(() => validateOptions({ samplingMode: 'wild' }), TypeError);
+});
+
+const weather = {
+  name: 'get_weather',
+  description: 'Gets the weather in a city.',
+  inputSchema: {
+    type: 'object',
+    properties: { city: { type: 'string' } },
+    required: ['city']
+  }
+};
+const callsTools = [{ type: 'tool-call' }];
+
+test('tools need a tool-call output and become JSON Schema text', () => {
+  assert.throws(() => validateOptions({ tools: [weather] }), TypeError);
+  assert.deepEqual(
+    validateOptions({ tools: [weather], expectedOutputs: callsTools }).tools,
+    [
+      {
+        name: 'get_weather',
+        description: 'Gets the weather in a city.',
+        inputSchema: JSON.stringify(weather.inputSchema)
+      }
+    ]
+  );
+});
+
+test('tools are checked as the Prompt API checks them', () => {
+  const invalid = [
+    [weather, weather],
+    [{ ...weather, name: '' }],
+    [{ ...weather, description: '' }],
+    [{ name: 'f', inputSchema: weather.inputSchema }],
+    [{ ...weather, inputSchema: { type: 'string' } }],
+    [{ ...weather, inputSchema: { type: 'object', properties: 1 } }],
+    [{ ...weather, inputSchema: { type: 'object', required: 'city' } }],
+    [{ ...weather, inputSchema: { type: 'object', big: 1n } }]
+  ];
+  for (const tools of invalid) {
+    assert.throws(
+      () => validateOptions({ tools, expectedOutputs: callsTools }),
+      TypeError,
+      JSON.stringify(tools, (_, value) => `${value}`)
+    );
+  }
+});
+
+test('the tool classes follow their WebIDL', () => {
+  const call = new LanguageModelToolCall({ callId: 1, name: 'f' });
+  assert.equal(call.callId, '1');
+  assert.equal(call.arguments, null);
+  assert.equal(String(call), '[object LanguageModelToolCall]');
+  assert.throws(() => new LanguageModelToolCall({ name: 'f' }), TypeError);
+  assert.throws(
+    () => new LanguageModelToolCall({ callId: '1', name: 'f', arguments: 1 }),
+    TypeError
+  );
+  const success = new LanguageModelToolSuccess({
+    callId: '1',
+    name: 'f',
+    result: [{ type: 'text', value: 'Sunny' }]
+  });
+  assert.ok(Object.isFrozen(success.result));
   assert.throws(
     () =>
-      validateOptions({
-        tools: [{ name: 'f', description: 'f', inputSchema: {} }]
+      new LanguageModelToolSuccess({
+        callId: '1',
+        name: 'f',
+        result: [{ type: 'video', value: '' }]
       }),
     TypeError
   );
+  assert.throws(
+    () => new LanguageModelToolError({ callId: '1', name: 'f' }),
+    TypeError
+  );
+});
+
+test('tool content becomes what the host takes', () => {
+  const inputTypes = new Set(['tool-call', 'tool-response']);
+  const [assistant, user] = canonicalize(
+    [
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', value: 'Checking.' },
+          {
+            type: 'tool-call',
+            value: new LanguageModelToolCall({
+              callId: 'c1',
+              name: 'get_weather',
+              arguments: { city: 'Paris' }
+            })
+          }
+        ]
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool-response',
+            value: new LanguageModelToolSuccess({
+              callId: 'c1',
+              name: 'get_weather',
+              result: [
+                { type: 'text', value: 'Sunny' },
+                { type: 'object', value: { celsius: 22 } }
+              ]
+            })
+          },
+          {
+            type: 'tool-response',
+            value: new LanguageModelToolError({
+              callId: 'c2',
+              name: 'get_weather',
+              errorMessage: 'Down'
+            })
+          }
+        ]
+      }
+    ],
+    inputTypes
+  );
+  assert.deepEqual(assistant.content, [
+    { type: 'text', value: 'Checking.' },
+    {
+      type: 'tool-call',
+      value: {
+        callId: 'c1',
+        name: 'get_weather',
+        arguments: '{"city":"Paris"}'
+      }
+    }
+  ]);
+  assert.deepEqual(user.content, [
+    {
+      type: 'tool-response',
+      value: {
+        callId: 'c1',
+        name: 'get_weather',
+        result: [
+          { type: 'text', value: 'Sunny' },
+          { type: 'object', value: '{"celsius":22}' }
+        ]
+      }
+    },
+    {
+      type: 'tool-response',
+      value: { callId: 'c2', name: 'get_weather', errorMessage: 'Down' }
+    }
+  ]);
+});
+
+test('tool content is checked as the Prompt API checks it', () => {
+  const both = new Set(['tool-call', 'tool-response']);
+  const call = new LanguageModelToolCall({ callId: '1', name: 'f' });
+  const success = (result) =>
+    new LanguageModelToolSuccess({ callId: '1', name: 'f', result });
+  const message = (role, type, value) => [{ role, content: [{ type, value }] }];
+  const cases = [
+    // Only the assistant calls tools, and only the user responds.
+    [message('user', 'tool-call', call), both, TypeError],
+    [message('assistant', 'tool-response', success([])), both, TypeError],
+    // Each needs its expected input.
+    [message('assistant', 'tool-call', call), new Set(), 'NotSupportedError'],
+    [
+      message('user', 'tool-response', success([])),
+      new Set(),
+      'NotSupportedError'
+    ],
+    // A look-alike isn't a tool call.
+    [
+      message('assistant', 'tool-call', { callId: '1', name: 'f' }),
+      both,
+      TypeError
+    ],
+    [
+      message('user', 'tool-response', { callId: '1', name: 'f', result: [] }),
+      both,
+      TypeError
+    ],
+    [
+      message(
+        'assistant',
+        'tool-call',
+        new LanguageModelToolCall({ callId: '1', name: 'f', arguments: [] })
+      ),
+      both,
+      'DataError'
+    ],
+    [
+      message(
+        'assistant',
+        'tool-call',
+        new LanguageModelToolCall({
+          callId: '1',
+          name: 'f',
+          arguments: { n: 1n }
+        })
+      ),
+      both,
+      'DataError'
+    ],
+    [
+      message(
+        'user',
+        'tool-response',
+        success([{ type: 'image', value: new Uint8Array() }])
+      ),
+      both,
+      'NotSupportedError'
+    ],
+    [
+      message('user', 'tool-response', success([{ type: 'text', value: 1 }])),
+      both,
+      TypeError
+    ],
+    [
+      message(
+        'user',
+        'tool-response',
+        success([{ type: 'object', value: 'x' }])
+      ),
+      both,
+      TypeError
+    ],
+    [
+      message(
+        'user',
+        'tool-response',
+        success([{ type: 'object', value: { n: 1n } }])
+      ),
+      both,
+      'DataError'
+    ]
+  ];
+  for (const [input, types, expected] of cases) {
+    assert.throws(
+      () => canonicalize(input, types),
+      typeof expected === 'string' ? rejectsWith(expected) : expected
+    );
+  }
 });
 
 test('raw sampling values leave the sampling mode null', () => {

@@ -9,6 +9,7 @@ import {
   sequence,
   validateOptions
 } from './prompt.js';
+import { LanguageModelToolCall } from './tools.js';
 
 const constructing = Symbol();
 
@@ -65,8 +66,11 @@ export class LanguageModel extends EventTarget {
    * @type {import('./prompt.js').Message[][]}
    */
   #turns;
-  /** The input types the session was created for. */
+  /** The input and output types the session was created for. */
   #inputTypes;
+  #outputTypes;
+  /** The tools the model can call, as the host takes them. */
+  #tools;
   #samplingMode;
   #topK;
   #temperature;
@@ -85,6 +89,8 @@ export class LanguageModel extends EventTarget {
     this.#initial = state.initial;
     this.#turns = state.turns;
     this.#inputTypes = state.inputTypes;
+    this.#outputTypes = state.outputTypes;
+    this.#tools = state.tools;
     this.#samplingMode = state.samplingMode;
     this.#topK = state.topK;
     this.#temperature = state.temperature;
@@ -121,12 +127,15 @@ export class LanguageModel extends EventTarget {
   }
 
   static async create(options = {}) {
-    const { samplingMode, topK, temperature, ...expectations } =
+    const { samplingMode, topK, temperature, tools, ...expectations } =
       validateOptions(options);
     const { initialPrompts = [], signal, monitor } = options;
     const prompts = sequence(initialPrompts);
     const inputTypes = new Set(
       expectations.expectedInputs?.map(({ type }) => type)
+    );
+    const outputTypes = new Set(
+      expectations.expectedOutputs?.map(({ type }) => type)
     );
     const canonical =
       prompts.length > 0 ? canonicalize(prompts, inputTypes) : [];
@@ -164,7 +173,9 @@ export class LanguageModel extends EventTarget {
     await reportProgress(1);
     const messages = await encodeImages(canonical);
     const contextUsage =
-      messages.length > 0 ? await request({ cmd: 'countTokens', messages }) : 0;
+      messages.length > 0 || tools.length > 0
+        ? await request({ cmd: 'countTokens', messages, ...withTools(tools) })
+        : 0;
     if (contextUsage > contextWindow) {
       throw quotaExceeded(contextUsage, contextWindow);
     }
@@ -175,6 +186,8 @@ export class LanguageModel extends EventTarget {
       initial: messages,
       turns: [],
       inputTypes,
+      outputTypes,
+      tools,
       samplingMode,
       topK,
       temperature,
@@ -284,6 +297,7 @@ export class LanguageModel extends EventTarget {
       {
         cmd: 'countTokens',
         messages,
+        ...withTools(this.#tools),
         ...counted(constraint)
       },
       { signal: this.#signal(options.signal) }
@@ -297,6 +311,8 @@ export class LanguageModel extends EventTarget {
       initial: this.#initial,
       turns: this.#turns,
       inputTypes: this.#inputTypes,
+      outputTypes: this.#outputTypes,
+      tools: this.#tools,
       samplingMode: this.#samplingMode,
       topK: this.#topK,
       temperature: this.#temperature,
@@ -335,6 +351,7 @@ export class LanguageModel extends EventTarget {
           {
             cmd: 'generate',
             messages: [...this.#messages, ...added],
+            ...withTools(this.#tools),
             ...this.#sampling,
             schema,
             pattern,
@@ -366,18 +383,48 @@ export class LanguageModel extends EventTarget {
         await this.#makeRoom(added, constraint, signal, usage);
         reply = await generate();
       }
-      const { text, usage } = reply;
+      const { text, usage, toolCalls = [] } = reply;
       // An abort can land between the result and this step.
       signal.throwIfAborted();
-      if (regExp) {
+      // A tool call ends the reply, so a RegExp applies only to a finished one.
+      if (regExp && toolCalls.length === 0) {
         checkMatch(text, regExp);
         onChunk?.(text);
       }
+      const calls = toolCalls.map(
+        ({ callId, name, arguments: json }) =>
+          new LanguageModelToolCall({
+            callId,
+            name,
+            arguments: JSON.parse(json)
+          })
+      );
+      for (const call of calls) onChunk?.({ type: 'tool-call', value: call });
+      const content =
+        toolCalls.length === 0
+          ? text
+          : [
+              ...(text === '' ? [] : [{ type: 'text', value: text }]),
+              ...toolCalls.map((value) => ({ type: 'tool-call', value }))
+            ];
       return () => {
-        this.#commit([...added, { role: 'assistant', content: text }], usage);
-        return text;
+        this.#commit([...added, { role: 'assistant', content }], usage);
+        return this.#result(text, calls);
       };
     };
+  }
+
+  /**
+   * A prompt's result: the text, or with a non-text expected output, a list
+   * of the text and the tool calls. The list leaves out empty text unless
+   * there's nothing else.
+   */
+  #result(text, calls) {
+    if ([...this.#outputTypes].every((type) => type === 'text')) return text;
+    const content = calls.map((value) => ({ type: 'tool-call', value }));
+    return text !== '' || content.length === 0
+      ? [{ type: 'text', value: text }, ...content]
+      : content;
   }
 
   /** Validates a prompt now and returns its messages once its images are read. */
@@ -420,6 +467,7 @@ export class LanguageModel extends EventTarget {
           ...this.#turns.slice(dropped).flat(),
           ...added
         ],
+        ...withTools(this.#tools),
         ...counted(constraint)
       },
       { signal }
@@ -474,9 +522,13 @@ export class LanguageModel extends EventTarget {
     const kept = turns.slice(enough);
     const remaining = [...this.#initial, ...kept.flat()];
     const contextUsage =
-      remaining.length > 0
+      remaining.length > 0 || this.#tools.length > 0
         ? await connection.request(
-            { cmd: 'countTokens', messages: remaining },
+            {
+              cmd: 'countTokens',
+              messages: remaining,
+              ...withTools(this.#tools)
+            },
             { signal }
           )
         : 0;
@@ -497,7 +549,18 @@ export class LanguageModel extends EventTarget {
       this.#initial = messages.slice(0, 1);
       messages = messages.slice(1);
     }
-    this.#turns = [...this.#turns, ...splitTurns(messages)];
+    const turns = splitTurns(messages);
+    const last = this.#turns.at(-1);
+    // Tool responses join the turn with the calls they answer.
+    if (last && turns.length > 0 && onlyToolResponses(turns[0][0])) {
+      this.#turns = [
+        ...this.#turns.slice(0, -1),
+        [...last, ...turns[0]],
+        ...turns.slice(1)
+      ];
+    } else {
+      this.#turns = [...this.#turns, ...turns];
+    }
     this.#contextUsage = usage;
   }
 
@@ -538,16 +601,31 @@ export class LanguageModel extends EventTarget {
 /**
  * Splits messages into the turns overflow removes: each user message with the
  * replies after it. Replies before any user message form a turn of their own.
+ * Tool responses belong to the turn with the calls they answer.
  * @param {import('./prompt.js').Message[]} messages
  */
 function splitTurns(messages) {
   const result = [];
   for (const message of messages) {
     const last = result.at(-1);
-    if (last && message.role !== 'user') last.push(message);
+    const continues = message.role !== 'user' || onlyToolResponses(message);
+    if (last && continues) last.push(message);
     else result.push([message]);
   }
   return result;
+}
+
+/** @param {import('./prompt.js').Message} message */
+function onlyToolResponses({ content }) {
+  return (
+    typeof content !== 'string' &&
+    content.every(({ type }) => type === 'tool-response')
+  );
+}
+
+/** The request field for the session's tools, when it has any. */
+function withTools(tools) {
+  return tools.length > 0 ? { tools } : {};
 }
 
 /** The request fields that count a response constraint, unless it's omitted. */

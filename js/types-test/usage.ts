@@ -2,10 +2,13 @@
 // extension would, so a broken declaration fails CI.
 import {
   LanguageModel,
+  LanguageModelToolError,
+  LanguageModelToolSuccess,
   requestAccess,
   status,
   type Availability,
   type LanguageModelMessage,
+  type LanguageModelPromptContent,
   type Status
 } from 'foundation-models-bridge';
 import { startRelay } from 'foundation-models-bridge/relay';
@@ -74,3 +77,58 @@ const described: string = await viewer.prompt([
     ]
   }
 ]);
+
+const agent = await LanguageModel.create({
+  tools: [
+    {
+      name: 'get_weather',
+      description: 'Gets the weather in a city.',
+      inputSchema: { type: 'object', properties: { city: { type: 'string' } } }
+    }
+  ],
+  expectedInputs: [{ type: 'text' }, { type: 'tool-response' }],
+  expectedOutputs: [{ type: 'text' }, { type: 'tool-call' }]
+});
+const steps = await agent.prompt('What is the weather in Paris?');
+for (const step of steps) {
+  if (step.type === 'tool-call') {
+    const { callId, name } = step.value;
+    const answer = await agent.prompt([
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool-response',
+            value: new LanguageModelToolSuccess({
+              callId,
+              name,
+              result: [{ type: 'object', value: { celsius: 22 } }]
+            })
+          },
+          {
+            type: 'tool-response',
+            value: new LanguageModelToolError({
+              callId,
+              name,
+              errorMessage: 'Down.'
+            })
+          }
+        ]
+      }
+    ]);
+    const first: LanguageModelPromptContent | undefined = answer[0];
+  } else {
+    const text: string = step.value;
+  }
+}
+for await (const chunk of agent.promptStreaming('Again?')) {
+  const piece: string | { type: 'tool-call' } = chunk;
+}
+const agentCopy: LanguageModel<LanguageModelPromptContent[]> =
+  await agent.clone();
+// @ts-expect-error A tool session's prompt resolves to a list.
+const notText: string = await agent.prompt('Hi');
+// A text session still resolves to a string.
+const textCopy: LanguageModel = await (
+  await LanguageModel.create({ expectedOutputs: [{ type: 'text' }] })
+).clone();

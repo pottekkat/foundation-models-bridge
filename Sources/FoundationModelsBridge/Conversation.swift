@@ -30,13 +30,19 @@ struct Conversation {
         turns.contains(where: \.hasImages)
     }
 
-    func transcript() throws -> Transcript {
+    var hasTools: Bool {
+        turns.contains(where: \.hasTools)
+    }
+
+    /// The conversation as a transcript. Tools go in the instructions, which
+    /// are empty when there's no system message.
+    func transcript(tools: [Transcript.ToolDefinition] = []) throws -> Transcript {
         // Transcript segments for images have no public initializer, so each
         // image starts as a text segment, and the transcript's JSON form gets
         // the image in its place.
         var images: [String: String] = [:]
-        let entries = try turns.map { turn -> Transcript.Entry in
-            let segments = try turn.content.map { content -> Transcript.Segment in
+        func segments(_ content: [Message.Content]) throws -> [Transcript.Segment] {
+            try content.compactMap { content in
                 switch content {
                 case .text(let text):
                     return .text(Transcript.TextSegment(content: text))
@@ -44,13 +50,43 @@ struct Conversation {
                     let segment = Transcript.TextSegment(content: "")
                     images[segment.id] = try Image(data).jpegDataURL()
                     return .text(segment)
+                case .toolCall, .toolResponse:
+                    return nil
                 }
             }
-            return switch turn.role {
-            case .system: .instructions(Transcript.Instructions(segments: segments, toolDefinitions: []))
-            case .user: .prompt(Transcript.Prompt(segments: segments))
-            case .assistant: .response(Transcript.Response(assetIDs: [], segments: segments))
+        }
+        var entries: [Transcript.Entry] = []
+        for turn in turns {
+            switch turn.role {
+            case .system:
+                entries.append(
+                    .instructions(Transcript.Instructions(segments: try segments(turn.content), toolDefinitions: tools))
+                )
+            case .user:
+                // Tool responses answer the calls before them, so they come
+                // ahead of the rest of the message.
+                for case .toolResponse(let response) in turn.content {
+                    entries.append(.toolOutput(response.toolOutput))
+                }
+                let prompt = try segments(turn.content)
+                if !prompt.isEmpty || !turn.hasTools {
+                    entries.append(.prompt(Transcript.Prompt(segments: prompt)))
+                }
+            case .assistant:
+                let response = try segments(turn.content)
+                let calls = try turn.content.compactMap { content in
+                    if case .toolCall(let call) = content { try call.transcriptToolCall() } else { nil }
+                }
+                if !response.isEmpty || calls.isEmpty {
+                    entries.append(.response(Transcript.Response(assetIDs: [], segments: response)))
+                }
+                if !calls.isEmpty {
+                    entries.append(.toolCalls(Transcript.ToolCalls(calls)))
+                }
             }
+        }
+        if !tools.isEmpty, turns.first?.role != .system {
+            entries.insert(.instructions(Transcript.Instructions(segments: [], toolDefinitions: tools)), at: 0)
         }
         let transcript = Transcript(entries: entries)
         return images.isEmpty ? transcript : try Self.replacing(images, in: transcript)
@@ -80,6 +116,33 @@ struct Conversation {
         } catch {
             throw BridgeError.imagesUnsupported
         }
+    }
+}
+
+extension ToolCall {
+    func transcriptToolCall() throws -> Transcript.ToolCall {
+        let arguments: GeneratedContent
+        do {
+            arguments = try GeneratedContent(json: self.arguments)
+        } catch {
+            throw BridgeError(.data, "The arguments of a tool call aren't valid JSON.")
+        }
+        return Transcript.ToolCall(id: callId, toolName: name, arguments: arguments)
+    }
+}
+
+extension ToolResponse {
+    var toolOutput: Transcript.ToolOutput {
+        let text: [String] =
+            switch outcome {
+            case .success(let result): result
+            case .failure(let message): ["The tool failed: \(message)"]
+            }
+        return Transcript.ToolOutput(
+            id: callId,
+            toolName: name,
+            segments: text.map { .text(Transcript.TextSegment(content: $0)) }
+        )
     }
 }
 

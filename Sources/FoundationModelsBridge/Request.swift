@@ -11,8 +11,8 @@ public struct Request: Sendable {
         /// Waits until the model is ready, then reports its context window.
         case prepare(Expectations)
         case generate(Generation)
-        /// Counts the tokens that `messages`, and the constraint if given, take up.
-        case countTokens(messages: [Message], constraint: ResponseConstraint?)
+        /// Counts the tokens that `messages`, the tools and the constraint if given, take up.
+        case countTokens(messages: [Message], tools: [ToolDeclaration], constraint: ResponseConstraint?)
         case abort(target: String)
     }
 }
@@ -31,6 +31,8 @@ public struct Expectations: Decodable, Sendable {
 public struct Generation: Sendable {
     /// The whole conversation. It ends with the user message to respond to.
     public var messages: [Message]
+    /// The tools the model can call. The page runs them, so a generation ends at the model's first tool calls.
+    public var tools: [ToolDeclaration]
     public var sampling: Sampling
     public var constraint: ResponseConstraint?
     /// Leaves the constraint out of the prompt. Generation still follows it.
@@ -58,6 +60,35 @@ public enum ResponseConstraint: Sendable, Equatable {
     case pattern(String)
 }
 
+/// A tool the page declared when it created the session.
+public struct ToolDeclaration: Decodable, Sendable, Equatable {
+    public var name: String
+    public var description: String
+    /// JSON Schema source text for the arguments, sent as a string to keep its key order.
+    public var inputSchema: String
+}
+
+/// A tool call the model made.
+public struct ToolCall: Sendable, Equatable {
+    public var callId: String
+    public var name: String
+    /// The arguments as a JSON object.
+    public var arguments: String
+}
+
+/// What the page sends back after running a tool.
+public struct ToolResponse: Sendable, Equatable {
+    public var callId: String
+    public var name: String
+    public var outcome: Outcome
+
+    public enum Outcome: Sendable, Equatable {
+        /// Text, with objects as JSON.
+        case success([String])
+        case failure(String)
+    }
+}
+
 public struct Message: Sendable, Equatable {
     public var role: Role
     public var content: [Content]
@@ -71,6 +102,10 @@ public struct Message: Sendable, Equatable {
         case text(String)
         /// The bytes of an image in a format ImageIO reads, such as PNG or JPEG.
         case image(Data)
+        /// In assistant messages only.
+        case toolCall(ToolCall)
+        /// In user messages only.
+        case toolResponse(ToolResponse)
     }
 
     public init(role: Role, content: [Content]) {
@@ -84,6 +119,15 @@ public struct Message: Sendable, Equatable {
 
     var hasImages: Bool {
         content.contains { if case .image = $0 { true } else { false } }
+    }
+
+    var hasTools: Bool {
+        content.contains {
+            switch $0 {
+            case .toolCall, .toolResponse: true
+            case .text, .image: false
+            }
+        }
     }
 }
 
@@ -100,7 +144,7 @@ public enum SamplingMode: String, Decodable, Sendable {
 
 extension Request: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case id, cmd, options, messages, schema, pattern, target
+        case id, cmd, options, messages, tools, schema, pattern, target
     }
 
     public init(from decoder: any Decoder) throws {
@@ -117,6 +161,7 @@ extension Request: Decodable {
             case "countTokens":
                 .countTokens(
                     messages: try container.decode([Message].self, forKey: .messages),
+                    tools: try container.decodeIfPresent([ToolDeclaration].self, forKey: .tools) ?? [],
                     constraint: try ResponseConstraint(
                         schema: container.decodeIfPresent(String.self, forKey: .schema),
                         pattern: container.decodeIfPresent(String.self, forKey: .pattern)
@@ -133,12 +178,13 @@ extension Request: Decodable {
 
 extension Generation: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case messages, samplingMode, topK, temperature, schema, pattern, omitSchemaInput, stream
+        case messages, tools, samplingMode, topK, temperature, schema, pattern, omitSchemaInput, stream
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         messages = try container.decode([Message].self, forKey: .messages)
+        tools = try container.decodeIfPresent([ToolDeclaration].self, forKey: .tools) ?? []
         sampling = try Sampling(
             mode: container.decodeIfPresent(SamplingMode.self, forKey: .samplingMode),
             topK: container.decodeIfPresent(Int.self, forKey: .topK),
@@ -203,18 +249,44 @@ extension Message.Content: Decodable {
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let value = try container.decode(String.self, forKey: .value)
         switch try container.decode(String.self, forKey: .type) {
         case "text":
-            self = .text(value)
+            self = .text(try container.decode(String.self, forKey: .value))
         case "image":
             // Images arrive as base64, since native messages are JSON.
-            guard let data = Data(base64Encoded: value) else {
+            guard let data = Data(base64Encoded: try container.decode(String.self, forKey: .value)) else {
                 throw BridgeError(.data, "An image isn't valid base64.")
             }
             self = .image(data)
+        case "tool-call":
+            self = .toolCall(try container.decode(ToolCall.self, forKey: .value))
+        case "tool-response":
+            self = .toolResponse(try container.decode(ToolResponse.self, forKey: .value))
         case let type:
             throw BridgeError(.notSupported, "The bridge doesn't support \(type) content.")
+        }
+    }
+}
+
+extension ToolCall: Codable {}
+
+extension ToolResponse: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case callId, name, result, errorMessage
+    }
+
+    private struct Result: Decodable {
+        var value: String
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        callId = try container.decode(String.self, forKey: .callId)
+        name = try container.decode(String.self, forKey: .name)
+        if let message = try container.decodeIfPresent(String.self, forKey: .errorMessage) {
+            outcome = .failure(message)
+        } else {
+            outcome = .success(try container.decode([Result].self, forKey: .result).map(\.value))
         }
     }
 }

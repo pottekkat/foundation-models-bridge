@@ -99,8 +99,9 @@ const LanguageModel =
 ```
 
 If your code already uses Chrome's global `LanguageModel`, import the polyfill
-once instead. It defines `globalThis.LanguageModel` in browsers that have no
-built-in model, such as Brave, and leaves Chrome's alone:
+once instead. It defines `globalThis.LanguageModel` and the tool classes in
+browsers that have no built-in model, such as Brave, and leaves Chrome's
+alone:
 
 ```js
 import 'foundation-models-bridge/polyfill';
@@ -111,6 +112,67 @@ const session = await LanguageModel.create();
 The library is plain ES modules with no dependencies. Extensions can't import
 from `node_modules`, so bundle your code with esbuild, Rollup, Vite or a
 similar tool, as the [example](examples/popup) does.
+
+### Tools
+
+On macOS 27 the model can call tools that your extension runs. Declare them
+when you create the session, along with a `tool-call` output and a
+`tool-response` input. A prompt then resolves to a list: any text, followed by
+the calls. Run each call and send its result back as the next prompt:
+
+```js
+import {
+  LanguageModel,
+  LanguageModelToolError,
+  LanguageModelToolSuccess
+} from 'foundation-models-bridge';
+
+const session = await LanguageModel.create({
+  tools: [
+    {
+      name: 'get_weather',
+      description: 'Gets the current weather in a city.',
+      inputSchema: {
+        type: 'object',
+        properties: { city: { type: 'string' } },
+        required: ['city']
+      }
+    }
+  ],
+  expectedInputs: [{ type: 'text' }, { type: 'tool-response' }],
+  expectedOutputs: [{ type: 'text' }, { type: 'tool-call' }]
+});
+
+let result = await session.prompt('Is it raining in Paris?');
+while (result.some(({ type }) => type === 'tool-call')) {
+  const responses = [];
+  for (const { type, value: call } of result) {
+    if (type !== 'tool-call') continue;
+    const { callId, name } = call;
+    try {
+      const weather = await getWeather(call.arguments.city);
+      const value = new LanguageModelToolSuccess({
+        callId,
+        name,
+        result: [{ type: 'object', value: weather }]
+      });
+      responses.push({ type: 'tool-response', value });
+    } catch (error) {
+      const value = new LanguageModelToolError({
+        callId,
+        name,
+        errorMessage: error.message
+      });
+      responses.push({ type: 'tool-response', value });
+    }
+  }
+  result = await session.prompt([{ role: 'user', content: responses }]);
+}
+```
+
+The session keeps the calls and their results in its history, so later
+prompts can refer to them. `promptStreaming()` yields the text as it arrives
+and then each call as a `{ type: 'tool-call', value }` object.
 
 ### Ask for access
 
@@ -185,8 +247,12 @@ with these differences:
   on an `OffscreenCanvas`, or bytes macOS can't decode, rejects with
   `EncodingError`.
 - Audio rejects with `NotSupportedError` because Apple's framework has no
-  audio input. Tools also reject with `NotSupportedError` because this version
-  doesn't support them yet.
+  audio input.
+- Tools need macOS 27 or later, where a session can start from a
+  conversation that ends in tool output. On macOS 26, `availability()`
+  reports `unavailable` for a `tool-call` output. A tool's `inputSchema` is
+  limited the same way as a JSON Schema `responseConstraint`. Tool results can
+  hold text and objects; images and audio reject with `NotSupportedError`.
 - Prefilled assistant replies (`prefix: true`) reject with
   `NotSupportedError`. Apple's API has no way to start a reply with given
   text.

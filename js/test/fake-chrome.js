@@ -72,6 +72,8 @@ export class FakeHost {
   availability = 'available';
   /** Set to reply with this text instead of echoing the last message. */
   response = undefined;
+  /** Set to end the reply with these tool calls when the request has tools. */
+  toolCalls = undefined;
   /** Set to run out of room while replying, after streaming the reply. */
   overflowsReply = false;
   /** Holds generation until `release()` is called. */
@@ -125,13 +127,17 @@ export class FakeHost {
       case 'countTokens':
         return reply({
           type: 'result',
-          value: count(message.messages, constraint(message))
+          value: count(message.messages, constraint(message), message.tools)
         });
       case 'abort':
         this.aborted = message.target;
         return reply({ type: 'result', value: null });
       case 'generate': {
-        const requested = count(message.messages, constraint(message));
+        const requested = count(
+          message.messages,
+          constraint(message),
+          message.tools
+        );
         if (requested > this.contextWindow) {
           return reply({
             type: 'error',
@@ -156,26 +162,40 @@ export class FakeHost {
             message: 'The reply ran out of room.'
           });
         }
-        const usage = count([...message.messages, { content: text }]);
-        return reply({ type: 'result', value: { text, usage } });
+        const toolCalls = message.tools && this.toolCalls;
+        const usage = count(
+          [...message.messages, { content: text }],
+          '',
+          message.tools
+        );
+        return reply({
+          type: 'result',
+          value: toolCalls ? { text, usage, toolCalls } : { text, usage }
+        });
       }
     }
   }
 }
 
-/** Text content as itself, and each image as `[image]`. */
+/** Text content as itself, an image as `[image]`, and tool content as JSON. */
 function plain(content) {
   return typeof content === 'string'
     ? content
     : content
-        .map(({ type, value }) => (type === 'text' ? value : '[image]'))
+        .map(({ type, value }) =>
+          type === 'text'
+            ? value
+            : type === 'image'
+              ? '[image]'
+              : JSON.stringify(value)
+        )
         .join('');
 }
 
-function count(messages, constraint = '') {
+function count(messages, constraint = '', tools = []) {
   return messages.reduce(
     (sum, { content }) => sum + plain(content).length,
-    constraint.length
+    constraint.length + JSON.stringify(tools).length - 2
   );
 }
 

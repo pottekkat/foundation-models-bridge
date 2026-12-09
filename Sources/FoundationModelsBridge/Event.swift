@@ -11,8 +11,8 @@ public enum Event: Sendable, Equatable {
     public enum Value: Sendable, Equatable {
         case availability(Availability)
         case contextWindow(Int)
-        /// The response, and the tokens the whole conversation now takes up.
-        case generation(text: String, usage: Int)
+        /// The response, the tool calls it ended with, and the tokens the whole conversation now takes up.
+        case generation(text: String, toolCalls: [ToolCall], usage: Int)
         case tokenCount(Int)
         case done
     }
@@ -31,7 +31,7 @@ public enum Availability: String, Sendable, Encodable {
 
 extension Event: Encodable {
     private enum CodingKeys: String, CodingKey {
-        case id, type, text, value, name, message, usage, requested, quota
+        case id, type, text, value, name, message, usage, requested, quota, toolCalls
         case contextWindow, `protocol`
     }
 
@@ -53,9 +53,12 @@ extension Event: Encodable {
                 try prepared.encode(Self.protocolVersion, forKey: .protocol)
             case .tokenCount(let count):
                 try container.encode(count, forKey: .value)
-            case .generation(let text, let usage):
+            case .generation(let text, let toolCalls, let usage):
                 var generation = container.nestedContainer(keyedBy: CodingKeys.self, forKey: .value)
                 try generation.encode(text, forKey: .text)
+                if !toolCalls.isEmpty {
+                    try generation.encode(toolCalls, forKey: .toolCalls)
+                }
                 try generation.encode(usage, forKey: .usage)
             case .done:
                 try container.encodeNil(forKey: .value)

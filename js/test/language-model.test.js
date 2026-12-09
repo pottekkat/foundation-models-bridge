@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import { LanguageModel, status } from '../src/index.js';
+import {
+  LanguageModel,
+  LanguageModelToolCall,
+  LanguageModelToolError,
+  LanguageModelToolSuccess,
+  status
+} from '../src/index.js';
 import { connection } from '../src/connection.js';
 import { FakeHost, installChrome, settle } from './fake-chrome.js';
 
@@ -795,4 +801,236 @@ test('an image that fails to read rejects the prompt', async () => {
     named('NotReadableError')
   );
   assert.equal(await model.prompt('Hi'), 'echo: Hi');
+});
+
+const weather = {
+  name: 'get_weather',
+  description: 'Gets the weather in a city.',
+  inputSchema: { type: 'object', properties: { city: { type: 'string' } } }
+};
+const toolSession = (options = {}) =>
+  LanguageModel.create({
+    tools: [weather],
+    expectedInputs: [{ type: 'text' }, { type: 'tool-response' }],
+    expectedOutputs: [{ type: 'text' }, { type: 'tool-call' }],
+    ...options
+  });
+const parisCall = {
+  callId: 'c1',
+  name: 'get_weather',
+  arguments: '{"city":"Paris"}'
+};
+
+test('tools reach the host as JSON Schema text and count toward the context', async () => {
+  const session = await toolSession();
+  const [count] = host.commands('countTokens');
+  assert.deepEqual(count.tools, [
+    { ...weather, inputSchema: JSON.stringify(weather.inputSchema) }
+  ]);
+  assert.ok(session.contextUsage > 0);
+  await session.prompt('Hi');
+  assert.deepEqual(host.commands('generate')[0].tools, count.tools);
+  assert.ok((await session.measureContextUsage('Hi')) > 2);
+  // A session without tools sends none.
+  const plain = await LanguageModel.create();
+  host.received = [];
+  await plain.prompt('Hi');
+  assert.equal('tools' in host.commands('generate')[0], false);
+});
+
+test('a prompt resolves to tool calls, then continues with the responses', async () => {
+  const session = await toolSession();
+  host.response = '';
+  host.toolCalls = [parisCall];
+  const result = await session.prompt('Weather in Paris?');
+  assert.equal(result.length, 1);
+  const [{ type, value: call }] = result;
+  assert.equal(type, 'tool-call');
+  assert.ok(call instanceof LanguageModelToolCall);
+  assert.deepEqual(
+    [call.callId, call.name, call.arguments],
+    ['c1', 'get_weather', { city: 'Paris' }]
+  );
+
+  host.toolCalls = undefined;
+  host.response = 'Sunny.';
+  host.received = [];
+  const answer = await session.prompt([
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'tool-response',
+          value: new LanguageModelToolSuccess({
+            callId: call.callId,
+            name: call.name,
+            result: [{ type: 'object', value: { sky: 'clear' } }]
+          })
+        }
+      ]
+    }
+  ]);
+  assert.deepEqual(answer, [{ type: 'text', value: 'Sunny.' }]);
+  const { messages } = host.commands('generate')[0];
+  assert.deepEqual(messages.slice(-3), [
+    { role: 'user', content: 'Weather in Paris?' },
+    { role: 'assistant', content: [{ type: 'tool-call', value: parisCall }] },
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'tool-response',
+          value: {
+            callId: 'c1',
+            name: 'get_weather',
+            result: [{ type: 'object', value: '{"sky":"clear"}' }]
+          }
+        }
+      ]
+    }
+  ]);
+});
+
+test('text before a tool call comes first, and streams before the call', async () => {
+  const session = await toolSession();
+  host.response = 'Let me check. ';
+  host.toolCalls = [parisCall, { ...parisCall, callId: 'c2' }];
+  const chunks = await read(session.promptStreaming('Weather?'));
+  assert.deepEqual(chunks.slice(0, 2), ['Let ', 'me ']);
+  assert.equal(typeof chunks[2], 'string');
+  assert.deepEqual(
+    chunks.slice(3).map(({ type, value }) => [type, value.callId]),
+    [
+      ['tool-call', 'c1'],
+      ['tool-call', 'c2']
+    ]
+  );
+  const result = await session.prompt('Again?');
+  assert.deepEqual(result[0], { type: 'text', value: 'Let me check. ' });
+  assert.equal(result.length, 3);
+});
+
+test('with a tool-call output, a plain reply is still a list', async () => {
+  const session = await toolSession();
+  assert.deepEqual(await session.prompt('Hi'), [
+    { type: 'text', value: 'echo: Hi' }
+  ]);
+  host.response = '';
+  assert.deepEqual(await session.prompt('Hi'), [{ type: 'text', value: '' }]);
+});
+
+test('a RegExp constraint does not apply to a reply that ends in tool calls', async () => {
+  const session = await toolSession();
+  host.response = '';
+  host.toolCalls = [parisCall];
+  const [{ type }] = await session.prompt('Weather?', {
+    responseConstraint: /yes|no/
+  });
+  assert.equal(type, 'tool-call');
+});
+
+test('a failed tool reaches the host as its error message', async () => {
+  const session = await toolSession();
+  host.received = [];
+  await session.prompt([
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'tool-response',
+          value: new LanguageModelToolError({
+            callId: 'c1',
+            name: 'get_weather',
+            errorMessage: 'The service is down.'
+          })
+        }
+      ]
+    }
+  ]);
+  assert.deepEqual(host.commands('generate')[0].messages.at(-1).content, [
+    {
+      type: 'tool-response',
+      value: {
+        callId: 'c1',
+        name: 'get_weather',
+        errorMessage: 'The service is down.'
+      }
+    }
+  ]);
+});
+
+test('overflow removes tool responses with the calls they answer', async () => {
+  const session = await toolSession();
+  host.response = '';
+  host.toolCalls = [parisCall];
+  await session.prompt('Weather in Paris?');
+  host.toolCalls = undefined;
+  host.response = 'Sunny.';
+  await session.prompt([
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'tool-response',
+          value: new LanguageModelToolSuccess({
+            callId: 'c1',
+            name: 'get_weather',
+            result: [{ type: 'text', value: 'Sunny' }]
+          })
+        }
+      ]
+    }
+  ]);
+  host.contextWindow = session.contextWindow;
+  const room = session.contextWindow - session.contextUsage;
+  let overflowed = false;
+  session.oncontextoverflow = () => (overflowed = true);
+  host.received = [];
+  await session.prompt('x'.repeat(room + 1));
+  assert.ok(overflowed);
+  const { messages } = host.commands('generate').at(-1);
+  // The whole exchange went: no response is left without its call.
+  assert.deepEqual(
+    messages.map(({ role }) => role),
+    ['user']
+  );
+});
+
+test('the tool classes and their content need a session that expects them', async () => {
+  const session = await LanguageModel.create();
+  const call = new LanguageModelToolCall({ callId: '1', name: 'f' });
+  await assert.rejects(
+    session.prompt([
+      { role: 'assistant', content: [{ type: 'tool-call', value: call }] },
+      { role: 'user', content: 'Go on.' }
+    ]),
+    named('NotSupportedError')
+  );
+  await assert.rejects(LanguageModel.create({ tools: [weather] }), TypeError);
+  await assert.rejects(
+    LanguageModel.availability({
+      tools: [weather, weather],
+      expectedOutputs: [{ type: 'tool-call' }]
+    }),
+    TypeError
+  );
+});
+
+test('a clone keeps the tools', async () => {
+  const session = await toolSession();
+  const clone = await session.clone();
+  host.received = [];
+  await clone.prompt('Hi');
+  assert.equal(host.commands('generate')[0].tools.length, 1);
+});
+
+test('appending only a system message keeps it as the first message', async () => {
+  const session = await LanguageModel.create();
+  await session.append([{ role: 'system', content: 'Be brief.' }]);
+  host.received = [];
+  await session.prompt('Hi');
+  assert.deepEqual(host.commands('generate')[0].messages, [
+    { role: 'system', content: 'Be brief.' },
+    { role: 'user', content: 'Hi' }
+  ]);
 });

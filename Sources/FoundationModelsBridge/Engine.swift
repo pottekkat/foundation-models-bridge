@@ -60,9 +60,15 @@ public actor Engine {
             start(request.id) { .contextWindow(try await self.prepare(expectations)) }
         case .generate(let generation):
             start(request.id) { try await self.generate(generation, id: request.id) }
-        case .countTokens(let messages, let constraint):
+        case .countTokens(let messages, let tools, let constraint):
             start(request.id) {
-                .tokenCount(try await self.tokenCount(messages, schema: constraint?.generationSchema()))
+                .tokenCount(
+                    try await self.tokenCount(
+                        messages,
+                        tools: tools.map(PageTool.init),
+                        schema: constraint?.generationSchema()
+                    )
+                )
             }
         case .abort(let target):
             requests[target]?.cancel()
@@ -98,8 +104,15 @@ public actor Engine {
         let inputs = expectations.expectedInputs ?? []
         let outputs = expectations.expectedOutputs ?? []
         let supported =
-            inputs.allSatisfy { $0.type == "text" || ($0.type == "image" && supportsImages) }
-            && outputs.allSatisfy { $0.type == "text" }
+            inputs.allSatisfy {
+                switch $0.type {
+                case "text": true
+                case "image": supportsImages
+                case "tool-call", "tool-response": supportsTools
+                default: false
+                }
+            }
+            && outputs.allSatisfy { $0.type == "text" || ($0.type == "tool-call" && supportsTools) }
             && (inputs + outputs).allSatisfy { expected in
                 (expected.languages ?? []).allSatisfy { model.supportsLocale(Locale(identifier: $0)) }
             }
@@ -116,6 +129,13 @@ public actor Engine {
         return model.capabilities.contains(.vision)
     }
 
+    /// The page runs its tools, so the bridge stops at the model's tool calls and continues after the responses.
+    /// That needs a session that can start from a transcript ending in tool output, new in macOS 27.
+    private var supportsTools: Bool {
+        guard #available(macOS 27.0, *) else { return false }
+        return model.capabilities.contains(.toolCalling)
+    }
+
     private func prepare(_ expectations: Expectations) async throws -> Int {
         // The system downloads the model on its own, so preparing waits for it.
         while availability(for: expectations) == .downloading {
@@ -127,34 +147,98 @@ public actor Engine {
         return model.contextSize
     }
 
-    private func tokenCount(_ messages: [Message], schema: GenerationSchema?) async throws -> Int {
+    private func tokenCount(_ messages: [Message], tools: [PageTool], schema: GenerationSchema?) async throws -> Int {
         let textSize = messages.flatMap(\.content).reduce(0) { size, content in
-            if case .text(let text) = content { size + text.utf8.count } else { size }
+            switch content {
+            case .text(let text): size + text.utf8.count
+            case .image: size
+            case .toolCall(let call): size + call.arguments.utf8.count
+            case .toolResponse(let response): size + response.textSize
+            }
         }
         guard textSize <= Self.maximumTextSize else { throw BridgeError.tooLarge }
-        let count = try await model.tokenCount(for: Conversation(messages).transcript())
+        let definitions = tools.map { Transcript.ToolDefinition(tool: $0) }
+        let count = try await model.tokenCount(for: Conversation(messages).transcript(tools: definitions))
         guard let schema else { return count }
         return count + (try await model.tokenCount(for: schema))
     }
 
     private func generate(_ generation: Generation, id: String) async throws -> Event.Value {
         var conversation = Conversation(generation.messages)
-        guard let turn = conversation.turns.popLast(), turn.role == .user else {
+        guard var turn = conversation.turns.popLast(), turn.role == .user else {
             throw BridgeError(.notSupported, "The conversation must end with a user message.")
         }
         if conversation.hasImages || turn.hasImages, !supportsImages {
             throw BridgeError.imagesUnsupported
         }
-        let prompt = try Self.prompt(turn.content)
+        let tools = try generation.tools.map(PageTool.init)
+        let usesTools = !tools.isEmpty || conversation.hasTools || turn.hasTools
+        if usesTools, !supportsTools {
+            throw BridgeError.toolsUnsupported
+        }
+        // Tool responses go in the transcript, and the rest of the message is
+        // the prompt.
+        let responses = turn.content.filter { if case .toolResponse = $0 { true } else { false } }
+        if !responses.isEmpty {
+            conversation.turns.append(Message(role: .user, content: responses))
+            turn.content.removeAll { if case .toolResponse = $0 { true } else { false } }
+        }
         let schema = try generation.constraint?.generationSchema()
-        let includeSchema = !generation.omitSchemaInput
-        let requested = try await tokenCount(generation.messages, schema: includeSchema ? schema : nil)
+        let requested = try await tokenCount(
+            generation.messages,
+            tools: tools,
+            schema: generation.omitSchemaInput ? nil : schema
+        )
         guard requested <= model.contextSize else {
             throw BridgeError.exceeded(requested: requested, quota: model.contextSize)
         }
-        let session = LanguageModelSession(model: model, tools: [], transcript: try conversation.transcript())
+        let session: LanguageModelSession
+        let prompt: Prompt
+        if usesTools, #available(macOS 27.0, *) {
+            session = try Self.toolSession(conversation, tools: tools)
+            prompt = turn.content.isEmpty ? Prompt(Self.continuation) : try Self.prompt(turn.content)
+        } else {
+            session = LanguageModelSession(model: model, tools: [], transcript: try conversation.transcript())
+            prompt = try Self.prompt(turn.content)
+        }
         let options = generation.sampling.generationOptions
 
+        let text: String
+        var streamed = ""
+        var toolCalls: [ToolCall] = []
+        do {
+            text = try await respond(
+                to: prompt,
+                in: session,
+                schema: schema,
+                generation: generation,
+                options: options,
+                id: id,
+                streamed: &streamed
+            )
+        } catch let error as LanguageModelSession.ToolCallError where error.underlyingError is PageTool.Stop {
+            try Task.checkCancellation()
+            text = streamed
+            toolCalls = Self.lastToolCalls(in: session.transcript)
+        }
+        let entries = session.transcript.filter { !Self.isContinuation($0) }
+        let usage = try await model.tokenCount(for: entries)
+        return .generation(text: text, toolCalls: toolCalls, usage: usage)
+    }
+
+    /// Generates a response to `prompt`, sending it in chunks when the
+    /// generation streams. Keeps the text so far in `streamed`, for when a
+    /// tool call ends the generation.
+    private func respond(
+        to prompt: Prompt,
+        in session: LanguageModelSession,
+        schema: GenerationSchema?,
+        generation: Generation,
+        options: GenerationOptions,
+        id: String,
+        streamed: inout String
+    ) async throws -> String {
+        let includeSchema = !generation.omitSchemaInput
         let text: String
         if let schema {
             let response = try await session.respond(
@@ -174,7 +258,6 @@ public actor Engine {
                 send(.chunk(id: id, text: text))
             }
         } else if generation.stream {
-            var streamed = ""
             for try await snapshot in session.streamResponse(to: prompt, options: options) {
                 try Task.checkCancellation()
                 // Snapshots hold the whole response so far. Compare bytes, not
@@ -195,8 +278,84 @@ public actor Engine {
             text = try await session.respond(to: prompt, options: options).content
             try Task.checkCancellation()
         }
-        let usage = try await model.tokenCount(for: session.transcript)
-        return .generation(text: text, usage: usage)
+        return text
+    }
+}
+
+/// A tool the page declared. The page runs it, so calling it stops the
+/// generation, and the page gets the calls from the transcript.
+struct PageTool: Tool {
+    struct Stop: Error {}
+
+    let name: String
+    let description: String
+    let parameters: GenerationSchema
+
+    init(_ declaration: ToolDeclaration) throws {
+        name = declaration.name
+        description = declaration.description
+        do {
+            parameters = try JSONSchema.generationSchema(from: declaration.inputSchema, name: "Arguments")
+        } catch {
+            throw BridgeError(.notSupported, "The input schema of \(declaration.name) isn't supported: \(error)")
+        }
+    }
+
+    func call(arguments: GeneratedContent) async throws -> String {
+        throw Stop()
+    }
+}
+
+extension Engine {
+    /// The prompt that continues a conversation after tool responses, when
+    /// the page sends nothing else. The session leaves it out of what the
+    /// model sees.
+    static let continuation = "\u{2063}"
+
+    static func isContinuation(_ entry: Transcript.Entry) -> Bool {
+        guard case .prompt(let prompt) = entry, prompt.segments.count == 1,
+            case .text(let text) = prompt.segments[0]
+        else { return false }
+        return text.content == continuation
+    }
+
+    /// A session for a conversation with tools, which keeps the transcript
+    /// when a tool call fails so the calls can be read from it.
+    @available(macOS 27.0, *)
+    static func toolSession(_ conversation: Conversation, tools: [PageTool]) throws -> LanguageModelSession {
+        var conversation = conversation
+        var instructions = ""
+        if conversation.turns.first?.role == .system {
+            let system = conversation.turns.removeFirst()
+            instructions = system.content.map { if case .text(let text) = $0 { text } else { "" } }.joined()
+        }
+        let history = Array(try conversation.transcript())
+        let profile = LanguageModelSession.Profile {
+            tools as [any Tool]
+            Instructions(instructions)
+        }
+        .historyTransform { entries in entries.filter { !isContinuation($0) } }
+        .transcriptErrorHandlingPolicy(.preserveTranscript)
+        return LanguageModelSession(profile: profile, history: history)
+    }
+
+    /// The calls in the transcript's last tool calls entry.
+    static func lastToolCalls(in transcript: Transcript) -> [ToolCall] {
+        for entry in transcript.reversed() {
+            if case .toolCalls(let calls) = entry {
+                return calls.map { ToolCall(callId: $0.id, name: $0.toolName, arguments: $0.arguments.jsonString) }
+            }
+        }
+        return []
+    }
+}
+
+extension ToolResponse {
+    var textSize: Int {
+        switch outcome {
+        case .success(let result): result.reduce(0) { $0 + $1.utf8.count }
+        case .failure(let message): message.utf8.count
+        }
     }
 }
 
@@ -207,10 +366,11 @@ extension Engine {
             let text = content.map { if case .text(let text) = $0 { text } else { "" } }
             return Prompt(text.joined())
         }
-        let parts = try content.map { content -> PromptPart in
+        let parts = try content.compactMap { content -> PromptPart? in
             switch content {
             case .text(let text): .text(text)
             case .image(let data): .image(try Image(data))
+            case .toolCall, .toolResponse: nil
             }
         }
         return Prompt(parts)

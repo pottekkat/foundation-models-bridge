@@ -13,12 +13,18 @@ export type LanguageModelSamplingMode =
 export type LanguageModelMessageRole = 'system' | 'user' | 'assistant';
 
 /**
- * Text, or an image for a session created with an `image` expected input. An
- * image can be any `ImageBitmapSource`, or the bytes of an image file.
+ * Text, an image, a tool call or a tool response. Each type other than text
+ * needs a matching expected input when the session is created. An image can
+ * be any `ImageBitmapSource`, or the bytes of an image file.
  */
 export type LanguageModelMessageContent =
   | { type: 'text'; value: string }
-  | { type: 'image'; value: ImageBitmapSource | BufferSource };
+  | { type: 'image'; value: ImageBitmapSource | BufferSource }
+  | { type: 'tool-call'; value: LanguageModelToolCall }
+  | {
+      type: 'tool-response';
+      value: LanguageModelToolSuccess | LanguageModelToolError;
+    };
 
 export interface LanguageModelMessage {
   role: LanguageModelMessageRole;
@@ -28,10 +34,79 @@ export interface LanguageModelMessage {
 export type LanguageModelPrompt = string | LanguageModelMessage[];
 
 export interface LanguageModelExpected {
-  /** Images are an input on macOS 27 and later. */
-  type: 'text' | 'image';
-  languages?: string[];
+  /** Images and tools need macOS 27 or later. */
+  type: 'text' | 'image' | 'tool-call' | 'tool-response';
+  languages?: readonly string[];
 }
+
+/** A tool the model can call. The page runs it and sends back the result. */
+export interface LanguageModelTool {
+  name: string;
+  description: string;
+  /** A JSON Schema for an object: the tool's arguments. */
+  inputSchema: object;
+}
+
+export interface LanguageModelToolCallInit {
+  callId: string;
+  name: string;
+  arguments?: object;
+}
+
+/** A call the model made to one of the session's tools. */
+export class LanguageModelToolCall {
+  constructor(init: LanguageModelToolCallInit);
+  readonly callId: string;
+  readonly name: string;
+  readonly arguments: object | null;
+}
+
+export interface LanguageModelToolResultContent {
+  /** The model takes text and objects. Images and audio are a NotSupportedError. */
+  type: 'text' | 'image' | 'audio' | 'object';
+  value: unknown;
+}
+
+/** The result of a tool call the page ran. */
+export class LanguageModelToolSuccess {
+  constructor(init: {
+    callId: string;
+    name: string;
+    result: readonly LanguageModelToolResultContent[];
+  });
+  readonly callId: string;
+  readonly name: string;
+  readonly result: readonly LanguageModelToolResultContent[];
+}
+
+/** A tool call the page couldn't complete. */
+export class LanguageModelToolError {
+  constructor(init: { callId: string; name: string; errorMessage: string });
+  readonly callId: string;
+  readonly name: string;
+  readonly errorMessage: string;
+}
+
+/** What a prompt resolves to in a session that expects tool calls. */
+export type LanguageModelPromptContent =
+  | { type: 'text'; value: string }
+  | { type: 'tool-call'; value: LanguageModelToolCall };
+
+/**
+ * A prompt's result for these expected outputs: text, or a list of content
+ * when an output isn't text.
+ */
+export type LanguageModelResult<
+  Outputs extends readonly LanguageModelExpected[]
+> =
+  Exclude<Outputs[number]['type'], 'text'> extends never
+    ? string
+    : LanguageModelPromptContent[];
+
+/** What a stream yields: text, and tool calls after it. */
+export type LanguageModelChunk<Result> = Result extends string
+  ? string
+  : string | { type: 'tool-call'; value: LanguageModelToolCall };
 
 export interface LanguageModelCreateCoreOptions {
   /**
@@ -45,8 +120,10 @@ export interface LanguageModelCreateCoreOptions {
    */
   temperature?: number;
   samplingMode?: LanguageModelSamplingMode;
-  expectedInputs?: LanguageModelExpected[];
-  expectedOutputs?: LanguageModelExpected[];
+  expectedInputs?: readonly LanguageModelExpected[];
+  expectedOutputs?: readonly LanguageModelExpected[];
+  /** Tools need a `tool-call` expected output. */
+  tools?: readonly LanguageModelTool[];
 }
 
 export interface CreateMonitor extends EventTarget {
@@ -85,13 +162,22 @@ export interface LanguageModelCloneOptions {
   signal?: AbortSignal;
 }
 
-/** A session with Apple's on-device model, shaped like the Prompt API. */
-export class LanguageModel extends EventTarget {
+/**
+ * A session with Apple's on-device model, shaped like the Prompt API.
+ * `Result` is what a prompt resolves to, which `create()` works out from the
+ * expected outputs.
+ */
+export class LanguageModel<
+  Result extends string | LanguageModelPromptContent[] = string
+> extends EventTarget {
   private constructor();
 
   static availability(
     options?: LanguageModelCreateCoreOptions
   ): Promise<Availability>;
+  static create<const Outputs extends readonly LanguageModelExpected[]>(
+    options: LanguageModelCreateOptions & { expectedOutputs: Outputs }
+  ): Promise<LanguageModel<LanguageModelResult<Outputs>>>;
   static create(options?: LanguageModelCreateOptions): Promise<LanguageModel>;
   /** @deprecated Use `samplingMode`. Null when the model isn't available. */
   static params(): Promise<LanguageModelParams | null>;
@@ -99,11 +185,11 @@ export class LanguageModel extends EventTarget {
   prompt(
     input: LanguageModelPrompt,
     options?: LanguageModelPromptOptions
-  ): Promise<string>;
+  ): Promise<Result>;
   promptStreaming(
     input: LanguageModelPrompt,
     options?: LanguageModelPromptOptions
-  ): ReadableStream<string>;
+  ): ReadableStream<LanguageModelChunk<Result>>;
   append(
     input: LanguageModelPrompt,
     options?: LanguageModelAppendOptions
@@ -139,7 +225,7 @@ export class LanguageModel extends EventTarget {
   /** Null when the session was created with `topK` or `temperature`. */
   readonly samplingMode: LanguageModelSamplingMode | null;
 
-  clone(options?: LanguageModelCloneOptions): Promise<LanguageModel>;
+  clone(options?: LanguageModelCloneOptions): Promise<LanguageModel<Result>>;
   destroy(): void;
 }
 
