@@ -1,3 +1,5 @@
+import Foundation
+
 /// A message from the browser. Each one gets any number of chunks, then exactly
 /// one result or error with the same `id`.
 public struct Request: Sendable {
@@ -56,12 +58,32 @@ public enum ResponseConstraint: Sendable, Equatable {
     case pattern(String)
 }
 
-public struct Message: Decodable, Sendable, Equatable {
+public struct Message: Sendable, Equatable {
     public var role: Role
-    public var content: String
+    public var content: [Content]
 
     public enum Role: String, Decodable, Sendable {
         case system, user, assistant
+    }
+
+    /// Requests send text content as a string, and other content as a list.
+    public enum Content: Sendable, Equatable {
+        case text(String)
+        /// The bytes of an image in a format ImageIO reads, such as PNG or JPEG.
+        case image(Data)
+    }
+
+    public init(role: Role, content: [Content]) {
+        self.role = role
+        self.content = content
+    }
+
+    public init(role: Role, content: String) {
+        self.init(role: role, content: [.text(content)])
+    }
+
+    var hasImages: Bool {
+        content.contains { if case .image = $0 { true } else { false } }
     }
 }
 
@@ -154,6 +176,45 @@ extension ResponseConstraint {
         case (let schema?, nil): self = .schema(schema)
         case (nil, let pattern?): self = .pattern(pattern)
         case (_?, _?): throw BridgeError(.data, "A request can have a schema or a pattern, not both.")
+        }
+    }
+}
+
+extension Message: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case role, content
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        role = try container.decode(Role.self, forKey: .role)
+        if let text = try? container.decode(String.self, forKey: .content) {
+            content = [.text(text)]
+        } else {
+            content = try container.decode([Content].self, forKey: .content)
+        }
+    }
+}
+
+extension Message.Content: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case type, value
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let value = try container.decode(String.self, forKey: .value)
+        switch try container.decode(String.self, forKey: .type) {
+        case "text":
+            self = .text(value)
+        case "image":
+            // Images arrive as base64, since native messages are JSON.
+            guard let data = Data(base64Encoded: value) else {
+                throw BridgeError(.data, "An image isn't valid base64.")
+            }
+            self = .image(data)
+        case let type:
+            throw BridgeError(.notSupported, "The bridge doesn't support \(type) content.")
         }
     }
 }

@@ -12,10 +12,13 @@ export type LanguageModelSamplingMode =
 
 export type LanguageModelMessageRole = 'system' | 'user' | 'assistant';
 
-export interface LanguageModelMessageContent {
-  type: 'text';
-  value: string;
-}
+/**
+ * Text, or an image for a session created with an `image` expected input. An
+ * image can be any `ImageBitmapSource`, or the bytes of an image file.
+ */
+export type LanguageModelMessageContent =
+  | { type: 'text'; value: string }
+  | { type: 'image'; value: ImageBitmapSource | BufferSource };
 
 export interface LanguageModelMessage {
   role: LanguageModelMessageRole;
@@ -25,7 +28,8 @@ export interface LanguageModelMessage {
 export type LanguageModelPrompt = string | LanguageModelMessage[];
 
 export interface LanguageModelExpected {
-  type: 'text';
+  /** Images are an input on macOS 27 and later. */
+  type: 'text' | 'image';
   languages?: string[];
 }
 

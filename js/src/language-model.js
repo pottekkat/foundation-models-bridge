@@ -3,6 +3,7 @@ import { quotaExceeded } from './errors.js';
 import {
   canonicalize,
   checkMatch,
+  encodeImages,
   params,
   responseConstraint,
   sequence,
@@ -64,6 +65,8 @@ export class LanguageModel extends EventTarget {
    * @type {import('./prompt.js').Message[][]}
    */
   #turns;
+  /** The input types the session was created for. */
+  #inputTypes;
   #samplingMode;
   #topK;
   #temperature;
@@ -81,6 +84,7 @@ export class LanguageModel extends EventTarget {
     super();
     this.#initial = state.initial;
     this.#turns = state.turns;
+    this.#inputTypes = state.inputTypes;
     this.#samplingMode = state.samplingMode;
     this.#topK = state.topK;
     this.#temperature = state.temperature;
@@ -121,7 +125,11 @@ export class LanguageModel extends EventTarget {
       validateOptions(options);
     const { initialPrompts = [], signal, monitor } = options;
     const prompts = sequence(initialPrompts);
-    const messages = prompts.length > 0 ? canonicalize(prompts) : [];
+    const inputTypes = new Set(
+      expectations.expectedInputs?.map(({ type }) => type)
+    );
+    const canonical =
+      prompts.length > 0 ? canonicalize(prompts, inputTypes) : [];
     signal?.throwIfAborted();
     const progress = new CreateMonitor();
     monitor?.(progress);
@@ -154,6 +162,7 @@ export class LanguageModel extends EventTarget {
       options: expectations
     });
     await reportProgress(1);
+    const messages = await encodeImages(canonical);
     const contextUsage =
       messages.length > 0 ? await request({ cmd: 'countTokens', messages }) : 0;
     if (contextUsage > contextWindow) {
@@ -165,6 +174,7 @@ export class LanguageModel extends EventTarget {
     const model = new LanguageModel(constructing, {
       initial: messages,
       turns: [],
+      inputTypes,
       samplingMode,
       topK,
       temperature,
@@ -253,8 +263,10 @@ export class LanguageModel extends EventTarget {
   }
 
   async append(input, options = {}) {
-    const added = canonicalize(input);
+    const encoded = this.#encode(input);
     return this.#enqueue(options.signal, async (signal) => {
+      const added = await encoded;
+      signal.throwIfAborted();
       const usage = await this.#prefill(added, {}, signal);
       return () => this.#commit(added, usage);
     });
@@ -267,7 +279,7 @@ export class LanguageModel extends EventTarget {
 
   async measureContextUsage(input, options = {}) {
     const constraint = responseConstraint(options);
-    const messages = canonicalize(input);
+    const messages = await this.#encode(input);
     return connection.request(
       {
         cmd: 'countTokens',
@@ -284,6 +296,7 @@ export class LanguageModel extends EventTarget {
     const clone = new LanguageModel(constructing, {
       initial: this.#initial,
       turns: this.#turns,
+      inputTypes: this.#inputTypes,
       samplingMode: this.#samplingMode,
       topK: this.#topK,
       temperature: this.#temperature,
@@ -309,10 +322,12 @@ export class LanguageModel extends EventTarget {
    * reaches the front of the queue.
    */
   #generation(input, options) {
-    const added = canonicalize(input);
+    const encoded = this.#encode(input);
     const constraint = responseConstraint(options);
     const { schema, pattern, regExp, omitSchemaInput } = constraint;
     return async (signal, onChunk) => {
+      const added = await encoded;
+      signal.throwIfAborted();
       this.#checkSystemMessage(added);
       let streamed = false;
       const generate = () =>
@@ -363,6 +378,14 @@ export class LanguageModel extends EventTarget {
         return text;
       };
     };
+  }
+
+  /** Validates a prompt now and returns its messages once its images are read. */
+  #encode(input) {
+    const encoded = encodeImages(canonicalize(input, this.#inputTypes));
+    // The operation may be aborted before anything waits for this.
+    encoded.catch(() => {});
+    return encoded;
   }
 
   get #messages() {

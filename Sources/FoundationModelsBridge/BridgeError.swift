@@ -16,6 +16,7 @@ public struct BridgeError: Error, Sendable, Equatable {
     public enum Name: String, Sendable {
         case abort = "AbortError"
         case data = "DataError"
+        case encoding = "EncodingError"
         case invalidState = "InvalidStateError"
         case notReadable = "NotReadableError"
         case notSupported = "NotSupportedError"
@@ -35,6 +36,7 @@ public struct BridgeError: Error, Sendable, Equatable {
 
 extension BridgeError {
     static let aborted = BridgeError(.abort, "The request was aborted.")
+    static let imagesUnsupported = BridgeError(.notSupported, "Images need macOS 27 or later.")
     static let tooLarge = BridgeError(.quotaExceeded, "The input is too large for the context window.")
 
     static func exceeded(requested: Int, quota: Int) -> BridgeError {

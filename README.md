@@ -179,10 +179,14 @@ The library follows the Prompt API as of
 [2d19aaf](https://github.com/webmachinelearning/prompt-api/tree/2d19aaf5b0),
 with these differences:
 
-- Text only. Audio rejects with `NotSupportedError` because Apple's framework
-  has no audio input. Images and tools also reject with `NotSupportedError`
-  because this version doesn't support them yet. Apple's framework accepts
-  images from macOS 27, so image input would need macOS 27 or later.
+- Images need macOS 27 or later, where Apple's framework first accepts them.
+  On macOS 26, `availability()` reports `unavailable` for an `image` input.
+  The library sends each image as bytes, so an image the browser can't draw
+  on an `OffscreenCanvas`, or bytes macOS can't decode, rejects with
+  `EncodingError`.
+- Audio rejects with `NotSupportedError` because Apple's framework has no
+  audio input. Tools also reject with `NotSupportedError` because this version
+  doesn't support them yet.
 - Prefilled assistant replies (`prefix: true`) reject with
   `NotSupportedError`. Apple's API has no way to start a reply with given
   text.

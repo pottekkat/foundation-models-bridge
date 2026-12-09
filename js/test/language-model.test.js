@@ -712,3 +712,87 @@ test('a streamed reply that runs out of room is never asked for twice', async ()
   assert.equal(host.commands('generate').length, 1);
   assert.equal(host.commands('countTokens').length, 0);
 });
+
+test('a session that expects images sends them as base64', async () => {
+  const image = { type: 'image', value: new Uint8Array([1, 2, 3]) };
+  const model = await LanguageModel.create({
+    expectedInputs: [{ type: 'text' }, { type: 'image' }],
+    initialPrompts: [
+      { role: 'system', content: 'Be brief.' },
+      { role: 'user', content: [{ type: 'text', value: 'First: ' }, image] },
+      { role: 'assistant', content: 'Seen.' }
+    ]
+  });
+  assert.deepEqual(host.commands('availability').at(-1).options, {
+    expectedInputs: [{ type: 'text' }, { type: 'image' }]
+  });
+  assert.equal(
+    await model.prompt([
+      { role: 'user', content: [image, { type: 'text', value: 'And?' }] }
+    ]),
+    'echo: [image]And?'
+  );
+  const [request] = host.commands('generate');
+  assert.deepEqual(request.messages, [
+    { role: 'system', content: 'Be brief.' },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', value: 'First: ' },
+        { type: 'image', value: 'AQID' }
+      ]
+    },
+    { role: 'assistant', content: 'Seen.' },
+    {
+      role: 'user',
+      content: [
+        { type: 'image', value: 'AQID' },
+        { type: 'text', value: 'And?' }
+      ]
+    }
+  ]);
+
+  const clone = await model.clone();
+  await clone.append([{ role: 'user', content: [image] }]);
+  assert.equal(
+    (await clone.measureContextUsage([{ role: 'user', content: [image] }])) > 0,
+    true
+  );
+});
+
+test('an image without an expected image input never reaches the host', async () => {
+  const model = await LanguageModel.create();
+  host.received = [];
+  const image = { type: 'image', value: new Uint8Array([1]) };
+  await assert.rejects(
+    model.prompt([{ role: 'user', content: [image] }]),
+    named('NotSupportedError')
+  );
+  assert.throws(
+    () => model.promptStreaming([{ role: 'user', content: [image] }]),
+    named('NotSupportedError')
+  );
+  await assert.rejects(
+    LanguageModel.create({
+      initialPrompts: [{ role: 'user', content: [image] }]
+    }),
+    named('NotSupportedError')
+  );
+  assert.deepEqual(host.commands('generate'), []);
+});
+
+test('an image that fails to read rejects the prompt', async () => {
+  const model = await LanguageModel.create({
+    expectedInputs: [{ type: 'image' }]
+  });
+  const broken = new Blob([]);
+  broken.arrayBuffer = () =>
+    Promise.reject(new DOMException('Gone.', 'NotReadableError'));
+  await assert.rejects(
+    model.prompt([
+      { role: 'user', content: [{ type: 'image', value: broken }] }
+    ]),
+    named('NotReadableError')
+  );
+  assert.equal(await model.prompt('Hi'), 'echo: Hi');
+});

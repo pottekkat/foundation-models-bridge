@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {
   canonicalize,
   checkMatch,
+  encodeImages,
   params,
   responseConstraint,
   validateOptions
@@ -220,5 +221,101 @@ test('a reply that does not match the RegExp is a SyntaxError', () => {
   assert.throws(
     () => checkMatch('maybe', /^(yes|no)$/),
     rejectsWith('SyntaxError')
+  );
+});
+
+const images = new Set(['image']);
+const pixel = [137, 80, 78, 71];
+const pixelBase64 = Buffer.from(pixel).toString('base64');
+
+test('images become base64 between joined text', async () => {
+  const messages = canonicalize(
+    [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', value: 'Look ' },
+          { type: 'text', value: 'here: ' },
+          { type: 'image', value: new Uint8Array(pixel) },
+          { type: 'text', value: '!' }
+        ]
+      }
+    ],
+    images
+  );
+  assert.deepEqual(await encodeImages(messages), [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', value: 'Look here: ' },
+        { type: 'image', value: pixelBase64 },
+        { type: 'text', value: '!' }
+      ]
+    }
+  ]);
+});
+
+test('images can be buffers, views or blobs', async () => {
+  const buffer = new Uint8Array([0, ...pixel, 0]).buffer;
+  for (const value of [
+    new Uint8Array(pixel).buffer,
+    new DataView(buffer, 1, 4),
+    new Uint8Array(buffer, 1, 4),
+    new Blob([new Uint8Array(pixel)], { type: 'image/png' })
+  ]) {
+    const [message] = await encodeImages(
+      canonicalize(
+        [{ role: 'user', content: [{ type: 'image', value }] }],
+        images
+      )
+    );
+    assert.deepEqual(message.content, [{ type: 'image', value: pixelBase64 }]);
+  }
+});
+
+test('an image is copied when the prompt is made', async () => {
+  const bytes = new Uint8Array(pixel);
+  const messages = canonicalize(
+    [{ role: 'user', content: [{ type: 'image', value: bytes }] }],
+    images
+  );
+  bytes.fill(0);
+  const [message] = await encodeImages(messages);
+  assert.deepEqual(message.content, [{ type: 'image', value: pixelBase64 }]);
+});
+
+test('images need an expected input and a user message', () => {
+  const image = { type: 'image', value: new Uint8Array(pixel) };
+  assert.throws(
+    () => canonicalize([{ role: 'user', content: [image] }]),
+    rejectsWith('NotSupportedError')
+  );
+  for (const role of ['system', 'assistant']) {
+    assert.throws(
+      () => canonicalize([{ role, content: [image] }], images),
+      rejectsWith('NotSupportedError')
+    );
+  }
+});
+
+test('an image value must be an image or its bytes', () => {
+  for (const value of ['data:image/png;base64,AAAA', 1, null]) {
+    assert.throws(
+      () =>
+        canonicalize(
+          [{ role: 'user', content: [{ type: 'image', value }] }],
+          images
+        ),
+      TypeError
+    );
+  }
+});
+
+test('audio is not supported', () => {
+  const audio = { type: 'audio', value: new Uint8Array() };
+  assert.throws(
+    () =>
+      canonicalize([{ role: 'user', content: [audio] }], new Set(['audio'])),
+    rejectsWith('NotSupportedError')
   );
 });

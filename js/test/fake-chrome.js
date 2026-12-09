@@ -144,7 +144,7 @@ export class FakeHost {
         if (this.paused)
           await new Promise((resume) => this.#waiting.push(resume));
         const text =
-          this.response ?? `echo: ${message.messages.at(-1).content}`;
+          this.response ?? `echo: ${plain(message.messages.at(-1).content)}`;
         if (message.stream) {
           for (const word of text.split(/(?<= )/))
             reply({ type: 'chunk', text: word });
@@ -163,9 +163,18 @@ export class FakeHost {
   }
 }
 
+/** Text content as itself, and each image as `[image]`. */
+function plain(content) {
+  return typeof content === 'string'
+    ? content
+    : content
+        .map(({ type, value }) => (type === 'text' ? value : '[image]'))
+        .join('');
+}
+
 function count(messages, constraint = '') {
   return messages.reduce(
-    (sum, { content }) => sum + content.length,
+    (sum, { content }) => sum + plain(content).length,
     constraint.length
   );
 }

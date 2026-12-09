@@ -13,9 +13,12 @@ public actor Engine {
     private var isClosed = false
 
     private static let maximumRequests = 16
-    /// A whole conversation fits in the model's context window of a few thousand tokens, so a request larger than
-    /// this is rejected without counting its tokens.
-    private static let maximumRequestSize = 1024 * 1024
+    /// Images can take up megabytes, so a request can be larger than the most text the bridge counts. Chrome sends
+    /// at most 64 MiB.
+    static let maximumRequestSize = 32 * 1024 * 1024
+    /// A conversation fits in the model's context window of a few thousand tokens, so one with more text than this
+    /// is rejected without counting its tokens.
+    static let maximumTextSize = 1024 * 1024
     /// Events waiting for the browser to read them. A connection that falls this far behind is closed.
     private static let maximumPendingEvents = 4096
 
@@ -92,17 +95,25 @@ public actor Engine {
     }
 
     private func availability(for expectations: Expectations) -> Availability {
-        let expected = (expectations.expectedInputs ?? []) + (expectations.expectedOutputs ?? [])
-        let supported = expected.allSatisfy { expected in
-            expected.type == "text"
-                && (expected.languages ?? []).allSatisfy { model.supportsLocale(Locale(identifier: $0)) }
-        }
+        let inputs = expectations.expectedInputs ?? []
+        let outputs = expectations.expectedOutputs ?? []
+        let supported =
+            inputs.allSatisfy { $0.type == "text" || ($0.type == "image" && supportsImages) }
+            && outputs.allSatisfy { $0.type == "text" }
+            && (inputs + outputs).allSatisfy { expected in
+                (expected.languages ?? []).allSatisfy { model.supportsLocale(Locale(identifier: $0)) }
+            }
         guard supported else { return .unavailable }
         return switch model.availability {
         case .available: .available
         case .unavailable(.modelNotReady): .downloading
         case .unavailable: .unavailable
         }
+    }
+
+    private var supportsImages: Bool {
+        guard #available(macOS 27.0, *) else { return false }
+        return model.capabilities.contains(.vision)
     }
 
     private func prepare(_ expectations: Expectations) async throws -> Int {
@@ -117,29 +128,37 @@ public actor Engine {
     }
 
     private func tokenCount(_ messages: [Message], schema: GenerationSchema?) async throws -> Int {
-        let count = try await model.tokenCount(for: Conversation(messages).transcript)
+        let textSize = messages.flatMap(\.content).reduce(0) { size, content in
+            if case .text(let text) = content { size + text.utf8.count } else { size }
+        }
+        guard textSize <= Self.maximumTextSize else { throw BridgeError.tooLarge }
+        let count = try await model.tokenCount(for: Conversation(messages).transcript())
         guard let schema else { return count }
         return count + (try await model.tokenCount(for: schema))
     }
 
     private func generate(_ generation: Generation, id: String) async throws -> Event.Value {
         var conversation = Conversation(generation.messages)
-        guard let prompt = conversation.turns.popLast(), prompt.role == .user else {
+        guard let turn = conversation.turns.popLast(), turn.role == .user else {
             throw BridgeError(.notSupported, "The conversation must end with a user message.")
         }
+        if conversation.hasImages || turn.hasImages, !supportsImages {
+            throw BridgeError.imagesUnsupported
+        }
+        let prompt = try Self.prompt(turn.content)
         let schema = try generation.constraint?.generationSchema()
         let includeSchema = !generation.omitSchemaInput
         let requested = try await tokenCount(generation.messages, schema: includeSchema ? schema : nil)
         guard requested <= model.contextSize else {
             throw BridgeError.exceeded(requested: requested, quota: model.contextSize)
         }
-        let session = LanguageModelSession(model: model, tools: [], transcript: conversation.transcript)
+        let session = LanguageModelSession(model: model, tools: [], transcript: try conversation.transcript())
         let options = generation.sampling.generationOptions
 
         let text: String
         if let schema {
             let response = try await session.respond(
-                to: prompt.content,
+                to: prompt,
                 schema: schema,
                 includeSchemaInPrompt: includeSchema,
                 options: options
@@ -156,7 +175,7 @@ public actor Engine {
             }
         } else if generation.stream {
             var streamed = ""
-            for try await snapshot in session.streamResponse(to: prompt.content, options: options) {
+            for try await snapshot in session.streamResponse(to: prompt, options: options) {
                 try Task.checkCancellation()
                 // Snapshots hold the whole response so far. Compare bytes, not
                 // characters: a combining mark can extend the last character.
@@ -173,11 +192,41 @@ public actor Engine {
             try Task.checkCancellation()
             text = streamed
         } else {
-            text = try await session.respond(to: prompt.content, options: options).content
+            text = try await session.respond(to: prompt, options: options).content
             try Task.checkCancellation()
         }
         let usage = try await model.tokenCount(for: session.transcript)
         return .generation(text: text, usage: usage)
+    }
+}
+
+extension Engine {
+    /// The prompt for a user message's text and images, in order.
+    static func prompt(_ content: [Message.Content]) throws -> Prompt {
+        guard #available(macOS 27.0, *) else {
+            let text = content.map { if case .text(let text) = $0 { text } else { "" } }
+            return Prompt(text.joined())
+        }
+        let parts = try content.map { content -> PromptPart in
+            switch content {
+            case .text(let text): .text(text)
+            case .image(let data): .image(try Image(data))
+            }
+        }
+        return Prompt(parts)
+    }
+}
+
+@available(macOS 27.0, *)
+private enum PromptPart: PromptRepresentable {
+    case text(String)
+    case image(Image)
+
+    var promptRepresentation: Prompt {
+        switch self {
+        case .text(let text): Prompt(text)
+        case .image(let image): Attachment(image.cgImage).promptRepresentation
+        }
     }
 }
 

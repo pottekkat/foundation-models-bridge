@@ -1,3 +1,5 @@
+import { base64, readImage } from './image.js';
+
 const roles = new Set(['system', 'user', 'assistant']);
 const contentTypes = new Set([
   'text',
@@ -17,7 +19,10 @@ const samplingModes = new Set([
 ]);
 
 /**
- * @typedef {{ role: 'system' | 'user' | 'assistant', content: string }} Message
+ * Text, or an image as base64. Until `encodeImages()` reads it, an image's
+ * value is a promise of its bytes.
+ * @typedef {{ type: 'text', value: string } | { type: 'image', value: string }} Content
+ * @typedef {{ role: 'system' | 'user' | 'assistant', content: string | Content[] }} Message
  */
 
 /**
@@ -101,22 +106,50 @@ function expectations(list) {
 }
 
 /**
- * Turns a prompt into a list of messages with plain text content. Follows
- * "validate and canonicalize a prompt" from the Prompt API, and rejects what
- * the bridge can't send: images, audio, tool calls and prefilled responses.
+ * Turns a prompt into a list of messages. Content is a string unless it has
+ * images. Follows "validate and canonicalize a prompt" from the Prompt API,
+ * and rejects what the bridge can't send: audio, tool calls and prefilled
+ * responses. Starts reading images, which `encodeImages()` finishes.
  * @param {unknown} input
+ * @param {Set<string>} [inputTypes] The session's expected input types.
  * @returns {Message[]}
  */
-export function canonicalize(input) {
+export function canonicalize(input, inputTypes = new Set()) {
   if (!isSequence(input)) return [{ role: 'user', content: `${input}` }];
   const messages = [...input];
   if (messages.length === 0) return [{ role: 'user', content: '' }];
   return messages.map((message, index) =>
-    canonicalizeMessage(message, index === messages.length - 1, index > 0)
+    canonicalizeMessage(
+      message,
+      index === messages.length - 1,
+      index > 0,
+      inputTypes
+    )
   );
 }
 
-function canonicalizeMessage(message, isLast, hasAppendedInput) {
+/**
+ * Waits for the images in `messages` and returns the messages with each image
+ * as base64.
+ * @param {Message[]} messages
+ * @returns {Promise<Message[]>}
+ */
+export function encodeImages(messages) {
+  return Promise.all(
+    messages.map(async (message) => {
+      if (typeof message.content === 'string') return message;
+      const content = await Promise.all(
+        message.content.map(async ({ type, value }) => ({
+          type,
+          value: type === 'image' ? base64(await value) : value
+        }))
+      );
+      return { ...message, content };
+    })
+  );
+}
+
+function canonicalizeMessage(message, isLast, hasAppendedInput, inputTypes) {
   if (message === null || typeof message !== 'object') {
     throw new TypeError('A message must be an object.');
   }
@@ -132,19 +165,36 @@ function canonicalizeMessage(message, isLast, hasAppendedInput) {
   if (role === 'system' && hasAppendedInput) {
     throw new TypeError('A system message must come first.');
   }
-  const text = isSequence(content)
-    ? [...content].map((part) => contentText(part, role)).join('')
-    : `${content}`;
+  const parts = isSequence(content)
+    ? [...content].map((part) => contentPart(part, role, inputTypes))
+    : [{ type: 'text', value: `${content}` }];
   if (prefix) {
     throw new DOMException(
       "Prefilling the assistant's response isn't supported.",
       'NotSupportedError'
     );
   }
-  return { role, content: text };
+  return { role, content: joinText(parts) };
 }
 
-function contentText(part, role) {
+/**
+ * Joins adjacent text, and returns plain text when there are no images.
+ * @param {Content[]} parts
+ */
+function joinText(parts) {
+  /** @type {Content[]} */
+  const joined = [];
+  for (const part of parts) {
+    const last = joined.at(-1);
+    if (part.type === 'text' && last?.type === 'text') last.value += part.value;
+    else joined.push({ ...part });
+  }
+  return joined.every(({ type }) => type === 'text')
+    ? joined.map(({ value }) => value).join('')
+    : joined;
+}
+
+function contentPart(part, role, inputTypes) {
   if (part === null || typeof part !== 'object') {
     throw new TypeError('Message content must be an object.');
   }
@@ -160,16 +210,36 @@ function contentText(part, role) {
   if (type === 'tool-response' && role !== 'user') {
     throw new TypeError('Only the user can send tool responses.');
   }
+  if (type === 'image') return imagePart(value, role, inputTypes);
   if (type !== 'text') {
     throw new DOMException(
-      `The bridge supports text content only, not "${type}".`,
+      `The bridge supports text and images, not "${type}".`,
       'NotSupportedError'
     );
   }
   if (typeof value !== 'string') {
     throw new TypeError('Text content must be a string.');
   }
-  return value;
+  return { type, value };
+}
+
+function imagePart(value, role, inputTypes) {
+  if (role !== 'user') {
+    throw new DOMException(
+      'Only user messages can include images.',
+      'NotSupportedError'
+    );
+  }
+  if (!inputTypes.has('image')) {
+    throw new DOMException(
+      'Images need an "image" expected input when the session is created.',
+      'NotSupportedError'
+    );
+  }
+  const bytes = readImage(value);
+  // The prompt may be aborted before anything waits for the image.
+  bytes.catch(() => {});
+  return { type: 'image', value: bytes };
 }
 
 /**

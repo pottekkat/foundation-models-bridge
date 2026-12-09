@@ -57,3 +57,20 @@ export { availability, reply, pattern, usage, left };
 
 // The polyfill only has side effects.
 await import('foundation-models-bridge/polyfill');
+
+const viewer = await LanguageModel.create({
+  expectedInputs: [{ type: 'text' }, { type: 'image' }]
+});
+const blob = new Blob([new Uint8Array([137, 80, 78, 71])], {
+  type: 'image/png'
+});
+const described: string = await viewer.prompt([
+  {
+    role: 'user',
+    content: [
+      { type: 'text', value: 'Describe these.' },
+      { type: 'image', value: blob },
+      { type: 'image', value: new OffscreenCanvas(1, 1) }
+    ]
+  }
+]);

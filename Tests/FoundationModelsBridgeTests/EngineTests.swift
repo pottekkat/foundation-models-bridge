@@ -1,6 +1,9 @@
+import CoreGraphics
 import Foundation
 import FoundationModels
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 
 @testable import FoundationModelsBridge
 
@@ -70,16 +73,48 @@ struct EngineTests {
     }
 
     @Test func rejectsOversizedRequestsAsTooLarge() async throws {
-        let prompt = String(repeating: "a", count: 1024 * 1024)
+        let prompt = String(repeating: "a", count: Engine.maximumRequestSize)
         let message = #"{"id": "1", "cmd": "countTokens", "messages": [{"role": "user", "content": "\#(prompt)"}]}"#
         #expect(try await send(message) == [.error(id: "1", .tooLarge)])
+        let text = String(repeating: "a", count: Engine.maximumTextSize)
+        let long = #"{"id": "2", "cmd": "countTokens", "messages": [{"role": "user", "content": "\#(text)!"}]}"#
+        #expect(try await send(long) == [.error(id: "2", .tooLarge)])
     }
 
     @Test func reportsUnsupportedInputsAsUnavailable() async throws {
         let events = try await send(
-            #"{"id": "1", "cmd": "availability", "options": {"expectedInputs": [{"type": "image"}]}}"#
+            #"{"id": "1", "cmd": "availability", "options": {"expectedInputs": [{"type": "audio"}]}}"#
         )
         #expect(events == [.result(id: "1", .availability(.unavailable))])
+        let output = try await send(
+            #"{"id": "2", "cmd": "availability", "options": {"expectedOutputs": [{"type": "image"}]}}"#
+        )
+        #expect(output == [.result(id: "2", .availability(.unavailable))])
+    }
+
+    @Test func decodesTextAndImageContent() throws {
+        let json =
+            #"[{"role": "user", "content": "Hi"}, {"role": "user", "content": [{"type": "text", "value": "Look: "}, {"type": "image", "value": "AQID"}]}]"#
+        #expect(
+            try JSONDecoder().decode([Message].self, from: Data(json.utf8)) == [
+                Message(role: .user, content: "Hi"),
+                Message(role: .user, content: [.text("Look: "), .image(Data([1, 2, 3]))]),
+            ]
+        )
+    }
+
+    @Test func rejectsImagesThatArentBase64() async throws {
+        let events = try await send(
+            #"{"id": "1", "cmd": "countTokens", "messages": [{"role": "user", "content": [{"type": "image", "value": "not base64!"}]}]}"#
+        )
+        #expect(events == [.error(id: "1", BridgeError(.data, "An image isn't valid base64."))])
+    }
+
+    @Test func rejectsImagesItCantDecode() async throws {
+        let events = try await send(
+            #"{"id": "1", "cmd": "countTokens", "messages": [{"role": "user", "content": [{"type": "image", "value": "AQID"}]}]}"#
+        )
+        #expect(events == [.error(id: "1", BridgeError(.encoding, "The bridge couldn't decode an image."))])
     }
 
     @Test func ignoresMessagesAfterClosing() async {
@@ -126,6 +161,13 @@ struct EngineTests {
                 Message(role: .system, content: "Be brief."),
                 Message(role: .user, content: "One\n\nTwo"),
             ]
+        )
+        let image = Message.Content.image(Data([1]))
+        #expect(
+            Conversation([
+                Message(role: .user, content: [.text("One"), image]),
+                Message(role: .user, content: [image, .text("Two")]),
+            ]).turns == [Message(role: .user, content: [.text("One"), image, image, .text("Two")])]
         )
     }
 
@@ -253,6 +295,69 @@ struct EngineTests {
             )
             #expect(patterned > plain)
         }
+
+        @Test func describesAnImage() async throws {
+            try #require(await supportsImages, "Needs macOS 27 and a model that sees images")
+            let messages =
+                #"[{"role": "user", "content": [{"type": "text", "value": "What color is the circle? Answer in one word."}, {"type": "image", "value": "\#(Self.circle)"}]}]"#
+            let events = try await send(
+                #"{"id": "g", "cmd": "generate", "samplingMode": "most-predictable", "stream": false, "messages": \#(messages)}"#
+            )
+            guard case .result(_, .generation(let text, let usage)) = events.last else {
+                Issue.record("Expected a generation, got \(events)")
+                return
+            }
+            #expect(text.lowercased().contains("red"))
+            #expect(usage > 0)
+        }
+
+        @Test func remembersAnImageFromAnEarlierTurn() async throws {
+            try #require(await supportsImages, "Needs macOS 27 and a model that sees images")
+            let messages =
+                #"[{"role": "user", "content": [{"type": "text", "value": "Here is a picture."}, {"type": "image", "value": "\#(Self.circle)"}]}, {"role": "assistant", "content": "Got it."}, {"role": "user", "content": "What color was the circle in the picture? Answer in one word."}]"#
+            let events = try await send(
+                #"{"id": "g", "cmd": "generate", "samplingMode": "most-predictable", "stream": true, "messages": \#(messages)}"#
+            )
+            let text = events.compactMap { if case .chunk(_, let text) = $0 { text } else { nil } }.joined()
+            #expect(text.lowercased().contains("red"), "\(events)")
+            let withImage = try await count(#"{"id": "c", "cmd": "countTokens", "messages": \#(messages)}"#)
+            let withoutImage = try await count(
+                #"{"id": "c", "cmd": "countTokens", "messages": [{"role": "user", "content": "Here is a picture."}, {"role": "assistant", "content": "Got it."}, {"role": "user", "content": "What color was the circle in the picture? Answer in one word."}]}"#
+            )
+            #expect(withImage > withoutImage)
+        }
+
+        private var supportsImages: Bool {
+            get async throws {
+                let events = try await send(
+                    #"{"id": "a", "cmd": "availability", "options": {"expectedInputs": [{"type": "image"}]}}"#
+                )
+                return events == [.result(id: "a", .availability(.available))]
+            }
+        }
+
+        /// A PNG of a red circle on white, as base64.
+        static let circle: String = {
+            let size = 128
+            let context = CGContext(
+                data: nil,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+            context.setFillColor(CGColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1))
+            context.fillEllipse(in: CGRect(x: 16, y: 16, width: 96, height: 96))
+            let data = NSMutableData()
+            let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
+            CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+            CGImageDestinationFinalize(destination)
+            return (data as Data).base64EncodedString()
+        }()
 
         private func count(_ message: String) async throws -> Int {
             let events = try await send(message)
