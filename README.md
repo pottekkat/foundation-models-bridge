@@ -20,9 +20,6 @@ console.log(await session.prompt('Why is the sky blue?'));
 I made it because I wanted a browser extension that could use the model built
 into macOS.
 
-> [!NOTE]
-> The API may change before v1.0.0.
-
 ## Requirements
 
 - macOS 26.4 or later on Apple silicon
