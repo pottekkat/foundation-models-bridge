@@ -26,7 +26,8 @@ into macOS.
 ## Requirements
 
 - macOS 26.4 or later on Apple silicon
-- Apple Intelligence turned on in System Settings > Apple Intelligence & Siri
+- On macOS 26, Apple Intelligence turned on in System Settings > Apple
+  Intelligence & Siri
 - macOS 27 or later for image input and tool calling
 - One of these browsers, based on Chromium 124 or later:
   - Chrome, including Beta, Dev, Canary and Chrome for Testing
