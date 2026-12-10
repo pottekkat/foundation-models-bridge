@@ -17,7 +17,7 @@
     "url": "git+https://github.com/pottekkat/foundation-models-bridge.git",
     "directory": "js"
   },
-  "license": "Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {

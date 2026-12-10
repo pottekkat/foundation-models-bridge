@@ -281,7 +281,7 @@
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Foundation Models Bridge";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Navendu Pottekkat. Licensed under Apache-2.0.";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Navendu Pottekkat. Licensed under MIT.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -301,7 +301,7 @@
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Foundation Models Bridge";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Navendu Pottekkat. Licensed under Apache-2.0.";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Navendu Pottekkat. Licensed under MIT.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

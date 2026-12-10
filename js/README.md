@@ -36,4 +36,4 @@ differences from Chrome's Prompt API.
 
 ## License
 
-[Apache-2.0](https://github.com/pottekkat/foundation-models-bridge/blob/main/LICENSE)
+[MIT](https://github.com/pottekkat/foundation-models-bridge/blob/main/LICENSE)
