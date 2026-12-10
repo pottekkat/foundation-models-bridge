@@ -1,7 +1,7 @@
 {
   "name": "foundation-models-bridge",
   "version": "0.1.0",
-  "description": "Chrome's Prompt API for browser extensions, backed by Apple's on-device language model.",
+  "description": "Apple's on-device Foundation Models for browser extensions, through Chrome's Prompt API.",
   "keywords": [
     "apple-intelligence",
     "chrome-extension",

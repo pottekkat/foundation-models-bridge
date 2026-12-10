@@ -1,7 +1,8 @@
 # foundation-models-bridge
 
-Chrome's [Prompt API](https://developer.chrome.com/docs/ai/prompt-api) for
-Chromium browser extensions, backed by Apple's on-device language model.
+Apple's on-device Foundation Models for browser extensions. The library
+implements Chrome's [Prompt API](https://developer.chrome.com/docs/ai/prompt-api)
+on top of the model.
 
 ```sh
 npm install foundation-models-bridge
