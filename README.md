@@ -17,8 +17,8 @@ const session = await LanguageModel.create({
 console.log(await session.prompt('Why is the sky blue?'));
 ```
 
-I built it because I wanted a browser extension that could use the model
-built into macOS.
+I made it because I wanted a browser extension that could use the model built
+into macOS.
 
 > [!NOTE]
 > The API may change before v1.0.0.
@@ -28,11 +28,14 @@ built into macOS.
 - macOS 26.4 or later on Apple silicon
 - Apple Intelligence turned on in System Settings > Apple Intelligence & Siri
 - macOS 27 or later for image input and tool calling
-- Chrome 124 or later, or one of these browsers on Chromium 124 or later:
-  Chromium, Brave, Microsoft Edge, Vivaldi, Arc or Helium
-
-The app also supports Chrome Beta, Dev, Canary and for Testing, Brave Beta and
-Nightly, and Edge Beta, Dev and Canary.
+- One of these browsers, based on Chromium 124 or later:
+  - Chrome, including Beta, Dev, Canary and Chrome for Testing
+  - Chromium
+  - Brave, including Beta and Nightly
+  - Microsoft Edge, including Beta, Dev and Canary
+  - Vivaldi
+  - Arc
+  - Helium
 
 ## Installation
 
@@ -50,8 +53,17 @@ Nightly, and Edge Beta, Dev and Canary.
 
 4. Open the app.
 
-When you open the app, and each time you switch to it, it writes a native
-messaging manifest for each supported browser it finds.
+Opening the app writes a native messaging manifest for each supported browser
+it finds. If you move the app or install a browser later, open the app again.
+
+### Uninstall
+
+To uninstall the app, quit it, move it to the Trash and delete:
+
+- `~/Library/Application Support/io.github.pottekkat.FoundationModelsBridge`
+- `io.github.pottekkat.foundation_models_bridge.json` in each browser's
+  `NativeMessagingHosts` folder, such as
+  `~/Library/Application Support/Google/Chrome/NativeMessagingHosts`
 
 ### Library
 
@@ -87,15 +99,6 @@ For other agents, run:
 ```sh
 npx skills add pottekkat/foundation-models-bridge
 ```
-
-### Uninstall
-
-To uninstall the app, quit it, move it to the Trash and delete:
-
-- `~/Library/Application Support/io.github.pottekkat.FoundationModelsBridge`
-- `io.github.pottekkat.foundation_models_bridge.json` in each browser's
-  `NativeMessagingHosts` folder, such as
-  `~/Library/Application Support/Google/Chrome/NativeMessagingHosts`
 
 ## Usage
 
@@ -148,8 +151,12 @@ scripts and the service worker. The browser asks the user to open Foundation
 Models Bridge first, and nothing happens if the app isn't installed. Once the
 user approves, your extension's next request goes through without a reload.
 
-`LanguageModel.availability()` also returns `'unavailable'` when the app isn't
-installed or the extension isn't approved. Use `status()` to tell which.
+Approval is per extension ID, so an unpacked build and a store build each need
+it. Set `key` in the unpacked build's `manifest.json` to keep its ID stable.
+
+`LanguageModel.availability()` also returns `'unavailable'` whenever it can't
+reach the app, such as when the app isn't installed or the extension isn't
+approved. Use `status()` to tell which.
 
 ### Fall back to Chrome's model
 
@@ -166,9 +173,10 @@ async function getLanguageModel() {
 ```
 
 If your code already uses the global `LanguageModel`, you can import the
-polyfill once instead. It defines `LanguageModel` and the tool classes in
-browsers that don't have them, such as Brave. Chrome keeps its own, so your
-code uses Chrome's model there:
+polyfill once instead. It defines `LanguageModel` and the tool classes only in
+browsers that don't have their own, such as Brave. Where the browser has its
+own `LanguageModel`, as Chrome 138 and later do, your code uses the browser's
+model:
 
 ```js
 import 'foundation-models-bridge/polyfill';
@@ -200,8 +208,9 @@ const reply = await session.prompt([
 An image can be a `Blob`, an `ArrayBuffer` or a typed array with the bytes of
 an image file, such as a PNG or JPEG. It can also be `ImageData` or anything
 else `createImageBitmap()` accepts, such as an `ImageBitmap`, a canvas or an
-`<img>` element. Only user messages can include images, and a request can't be
-larger than 32 MiB.
+`<img>` element. Only user messages can include images. Each request carries
+the whole conversation, with images encoded as base64, and can't be larger
+than 32 MiB.
 
 ### Tools
 
@@ -258,12 +267,16 @@ while (result.some(({ type }) => type === 'tool-call')) {
   }
   result = await session.prompt([{ role: 'user', content: responses }]);
 }
+
+console.log(result.find(({ type }) => type === 'text')?.value);
 ```
 
 The session keeps the calls and their results in its history.
 `promptStreaming()` yields the text, then each call as a
 `{ type: 'tool-call', value }` object. `call.arguments` is the parsed object
-the model generated for the tool's `inputSchema`.
+the model generated for the tool's `inputSchema`. To include earlier tool calls
+in `initialPrompts` or `append()`, pass `LanguageModelToolCall` objects and add
+a `tool-call` input when you create the session.
 
 ### Content scripts
 
@@ -281,8 +294,8 @@ Content scripts can then use `LanguageModel` and `status()`. To ask for
 access, have the service worker open one of your extension's pages, as the
 [content script example](examples/content-script) does with its options page.
 
-Content scripts can't be ES modules, so bundle them as classic scripts, for
-example with esbuild's `--format=iife`.
+Bundle content scripts as classic scripts, such as with esbuild's
+`--format=iife`.
 
 ## Differences from Chrome's Prompt API
 
@@ -299,11 +312,12 @@ Some features work differently or not at all:
 | Prefilled replies (`prefix: true`) | No                                                  |
 | `responseConstraint`               | [A subset](#response-constraints)                   |
 | Context overflow                   | [Removes old turns](#context-overflow), like Chrome |
-| `topK`, `temperature`, `params()`  | [Yes, but deprecated](#sampling-parameters)         |
+| `topK`, `temperature`, `params()`  | [Yes, but deprecated](#deprecated-apis)             |
 
-`availability()` returns `'unavailable'` for audio input, and on macOS 26 for
-image input and tools. `create()` and `prompt()` reject with
-`NotSupportedError` when they get something the table marks as unsupported.
+`availability()` returns `'unavailable'` for audio input, and for image input
+and tools on macOS 26 or when the model doesn't support them. Methods that get
+something unsupported, such as `create()`, `prompt()` or `append()`, reject
+with `NotSupportedError`.
 
 ### Response constraints
 
@@ -317,18 +331,20 @@ A JSON Schema, including a tool's `inputSchema`, can use:
   or an array of these
 - `properties` and `required` for objects. `additionalProperties` is allowed,
   but the model never adds properties that aren't listed.
-- `items`, `minItems` and `maxItems` for arrays
+- `items`, which is required, `minItems` and `maxItems` for arrays
 - `pattern` for strings
 - `minimum` and `maximum` for numbers and integers
 - `enum` and `const` with strings
-- `anyOf`, `$ref`, `$defs` and `definitions`
+- `anyOf`, `$defs`, `definitions`, and `$ref` to `#/$defs/` or
+  `#/definitions/`
 - Annotations such as `title`, `description`, `examples` and `default`
 
 A `RegExp` can't use all regular expression syntax. Character classes such as
 `[a-z]` don't work, for example, and a pattern the model can't follow rejects
-with `NotSupportedError`. A leading `^` and a trailing `$` are fine. The model
-ignores the flags, but the library checks the reply against the full `RegExp`,
-flags included.
+with `NotSupportedError`. The library removes a leading `^` and a trailing `$`
+from a `RegExp`, but not from a JSON Schema `pattern`. The model ignores the
+flags, but the library checks the reply against the full `RegExp`, flags
+included.
 
 ### Context overflow
 
@@ -344,11 +360,11 @@ if:
 - The new input doesn't fit even with only the initial prompts and tools.
 - The input fits, but the reply runs out of room.
 
-### Sampling parameters
+### Deprecated APIs
 
 `topK`, `temperature` and `LanguageModel.params()` are deprecated but work as
 they do in Chrome extensions. Apple doesn't publish defaults or limits, so
-`params()` returns these values:
+`params()` returns these values, or `null` when the model is unavailable:
 
 | Parameter            | Value |
 | -------------------- | ----- |
@@ -359,8 +375,6 @@ they do in Chrome extensions. Apple doesn't publish defaults or limits, so
 
 Use `samplingMode` instead where you can. A session created with a
 `samplingMode` reports the default `topK` and `temperature`.
-
-### Deprecated names
 
 The other deprecated names Chrome keeps for extensions also work:
 `inputUsage`, `inputQuota`, `measureInputUsage()`, `onquotaoverflow` and the
@@ -383,7 +397,7 @@ sequenceDiagram
         Note over E,A: Once per extension
         E->>A: requestAccess() opens the app
         Note over A: The user clicks Allow
-        A->>B: Adds the extension to allowed_origins
+        A->>B: Writes the extension to allowed_origins
     end
 
     rect rgba(127, 127, 127, 0.1)

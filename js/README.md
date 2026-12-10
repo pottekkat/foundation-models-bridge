@@ -3,6 +3,10 @@
 Chrome's [Prompt API](https://developer.chrome.com/docs/ai/prompt-api) for
 Chromium browser extensions, backed by Apple's on-device language model.
 
+```sh
+npm install foundation-models-bridge
+```
+
 ```js
 import { LanguageModel } from 'foundation-models-bridge';
 
@@ -12,8 +16,17 @@ console.log(await session.prompt('Why is the sky blue?'));
 
 The library talks to the
 [Foundation Models Bridge](https://github.com/pottekkat/foundation-models-bridge)
-Mac app over native messaging. Your users need the app, and your extension
-needs the `nativeMessaging` permission.
+Mac app over native messaging. Your users need the app on macOS 26.4 or later,
+and must approve your extension in it. Your extension needs the
+`nativeMessaging` permission.
+
+The package has three entry points:
+
+- `foundation-models-bridge`: `LanguageModel`, `status()`, `requestAccess()`
+  and the tool classes
+- `foundation-models-bridge/relay`: `startRelay()`, for content scripts
+- `foundation-models-bridge/polyfill`: defines the global `LanguageModel` in
+  browsers that don't have one
 
 See the
 [project README](https://github.com/pottekkat/foundation-models-bridge#readme)
