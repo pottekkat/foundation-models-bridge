@@ -4,7 +4,7 @@
   "plugins": [
     {
       "name": "foundation-models-bridge",
-      "description": "Adds Apple's on-device language model to Chrome extensions.",
+      "description": "Adds Apple's on-device language model to browser extensions.",
       "source": "./",
       "skills": ["./skills/foundation-models-bridge"]
     }

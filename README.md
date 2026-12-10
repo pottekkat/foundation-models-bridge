@@ -1,13 +1,12 @@
 # Foundation Models Bridge
 
-Use Apple's on-device language model from Chrome extensions.
+Foundation Models Bridge lets Chromium browser extensions use Apple's
+on-device language model. It has two parts: a Mac app that runs the
+[Foundation Models](https://developer.apple.com/documentation/foundationmodels)
+framework, and a JavaScript library that implements Chrome's
+[Prompt API](https://developer.chrome.com/docs/ai/prompt-api) on top of it.
 
-Foundation Models Bridge is a small Mac app and a JavaScript library. The app
-runs Apple's [Foundation Models](https://developer.apple.com/documentation/foundationmodels)
-framework for extensions the user approves. The library gives those extensions
-a `LanguageModel` class shaped like Chrome's
-[Prompt API](https://developer.chrome.com/docs/ai/prompt-api), so code written
-for Gemini Nano runs against Apple's model with few changes.
+For example, to prompt the model from an extension:
 
 ```js
 import { LanguageModel } from 'foundation-models-bridge';
@@ -18,69 +17,51 @@ const session = await LanguageModel.create({
 console.log(await session.prompt('Why is the sky blue?'));
 ```
 
-Prompts and replies stay on the Mac. Nothing goes over the network.
+I built it because I wanted a browser extension that could use the model
+built into macOS.
 
-I built this because Chrome's Prompt API runs Gemini Nano, which ships only
-with Chrome. Brave and most other Chromium browsers have no built-in model,
-yet every Mac with Apple Intelligence already has one on disk. The bridge lets
-an extension use it through the same API.
+> [!NOTE]
+> The API may change before v1.0.0.
 
 ## Requirements
 
-- A Mac with Apple silicon, macOS 26.4 or later, and Apple Intelligence turned
-  on in System Settings. Image input and tool calling need macOS 27.
-- Chrome 124 or later, or another Chromium browser: Brave, Edge, Vivaldi, Arc
-  or Helium, including their beta, dev and nightly builds where they have
-  them
+- macOS 26.4 or later on Apple silicon
+- Apple Intelligence turned on in System Settings > Apple Intelligence & Siri
+- macOS 27 or later for image input and tool calling
+- Chrome 124 or later, or one of these browsers on Chromium 124 or later:
+  Chromium, Brave, Microsoft Edge, Vivaldi, Arc or Helium
 
-## Install the app
+The app also supports Chrome Beta, Dev, Canary and for Testing, Brave Beta and
+Nightly, and Edge Beta, Dev and Canary.
 
-Download `FoundationModelsBridge.zip` from
-[Releases](https://github.com/pottekkat/foundation-models-bridge/releases),
-unzip it and move Foundation Models Bridge to your Applications folder.
+## Installation
 
-The app isn't notarized, because the project has no Apple Developer ID, so
-macOS refuses to open it as downloaded. Clear the quarantine flag that the
-download added, once:
+### App
 
-```sh
-xattr -dr com.apple.quarantine "/Applications/Foundation Models Bridge.app"
-```
+1. Download `FoundationModelsBridge.zip` from
+   [Releases](https://github.com/pottekkat/foundation-models-bridge/releases)
+   and unzip it.
+2. Move Foundation Models Bridge to your Applications folder.
+3. Allow the app to run:
 
-The `-r` matters: it also clears the flag on the host inside the app, which
-your browser starts on its own. To check the download first, put the `.sha256`
-file from the release next to the zip and run
-`shasum -a 256 -c FoundationModelsBridge.zip.sha256`.
+   ```sh
+   xattr -dr com.apple.quarantine "/Applications/Foundation Models Bridge.app"
+   ```
 
-Then open the app once. It registers itself with every supported browser it
-finds and shows which extensions you have approved.
+4. Open the app.
 
-If you'd rather not run a downloaded app, build it yourself: open
-`App/FoundationModelsBridge.xcodeproj` in Xcode 27 or later and run the
-`FoundationModelsBridge` scheme. macOS doesn't quarantine what you build, so
-there's no flag to clear.
+When you open the app, and each time you switch to it, it writes a native
+messaging manifest for each supported browser it finds.
 
-A browser installed after the app is picked up the next time you switch to the
-app.
+### Library
 
-### Uninstall
-
-Quit the app and move it to the Trash. It can't clean up after itself, so also
-delete `io.github.pottekkat.foundation_models_bridge.json` from each browser's
-`NativeMessagingHosts` folder, for example
-`~/Library/Application Support/Google/Chrome/NativeMessagingHosts`, and the
-`~/Library/Application Support/io.github.pottekkat.FoundationModelsBridge`
-folder, which holds the approvals.
-
-## Use it in an extension
-
-Install the library:
+To add the library to your extension, run:
 
 ```sh
 npm install foundation-models-bridge
 ```
 
-Add the `nativeMessaging` permission to `manifest.json`:
+Then add the `nativeMessaging` permission to your `manifest.json`:
 
 ```json
 {
@@ -90,8 +71,37 @@ Add the `nativeMessaging` permission to `manifest.json`:
 }
 ```
 
-Then use `LanguageModel` from an extension page, such as a popup or side panel,
-or from the service worker:
+### Agent skill
+
+The repository has an [agent skill](skills/foundation-models-bridge/SKILL.md)
+that teaches coding agents to add the library to an extension. To install it
+in Claude Code, run:
+
+```text
+/plugin marketplace add pottekkat/foundation-models-bridge
+/plugin install foundation-models-bridge@foundation-models-bridge
+```
+
+For other agents, run:
+
+```sh
+npx skills add pottekkat/foundation-models-bridge
+```
+
+### Uninstall
+
+To uninstall the app, quit it, move it to the Trash and delete:
+
+- `~/Library/Application Support/io.github.pottekkat.FoundationModelsBridge`
+- `io.github.pottekkat.foundation_models_bridge.json` in each browser's
+  `NativeMessagingHosts` folder, such as
+  `~/Library/Application Support/Google/Chrome/NativeMessagingHosts`
+
+## Usage
+
+`LanguageModel` works in extension pages, such as a popup or a side panel, and
+in the service worker, once the user has [approved](#ask-for-access) your
+extension. To stream a reply:
 
 ```js
 import { LanguageModel } from 'foundation-models-bridge';
@@ -106,24 +116,59 @@ if ((await LanguageModel.availability()) !== 'unavailable') {
 }
 ```
 
-The library doesn't replace Chrome's own `LanguageModel`. To use Apple's model
-when the app is there and Chrome's built-in model otherwise, pick one at
-startup:
+The rest of the API works as described in Chrome's
+[Prompt API documentation](https://developer.chrome.com/docs/ai/prompt-api),
+apart from the [differences](#differences-from-chromes-prompt-api) listed
+below.
+
+### Ask for access
+
+The app only serves extensions the user has approved. `status()` returns
+whether your extension can connect, and `requestAccess()` opens the app and
+asks the user to approve your extension:
+
+```js
+import { requestAccess, status } from 'foundation-models-bridge';
+
+switch (await status()) {
+  case 'connected':
+    break; // Ready to use.
+  case 'not-approved':
+    button.addEventListener('click', requestAccess);
+    break;
+  case 'not-found':
+    break; // Ask the user to install the app.
+  case 'unreachable':
+    break; // The connection failed, for example because the host quit.
+}
+```
+
+Call `requestAccess()` from a click in an extension page. It throws in content
+scripts and the service worker. The browser asks the user to open Foundation
+Models Bridge first, and nothing happens if the app isn't installed. Once the
+user approves, your extension's next request goes through without a reload.
+
+`LanguageModel.availability()` also returns `'unavailable'` when the app isn't
+installed or the extension isn't approved. Use `status()` to tell which.
+
+### Fall back to Chrome's model
+
+The library doesn't replace Chrome's built-in `LanguageModel`. To use Apple's
+model when it's available and Chrome's otherwise:
 
 ```js
 import { LanguageModel as AppleModel } from 'foundation-models-bridge';
 
-const LanguageModel =
-  (await AppleModel.availability()) === 'unavailable' &&
-  'LanguageModel' in globalThis
-    ? globalThis.LanguageModel
-    : AppleModel;
+async function getLanguageModel() {
+  if ((await AppleModel.availability()) !== 'unavailable') return AppleModel;
+  return globalThis.LanguageModel ?? AppleModel;
+}
 ```
 
-If your code already uses Chrome's global `LanguageModel`, import the polyfill
-once instead. It defines `globalThis.LanguageModel` and the tool classes in
-browsers that have no built-in model, such as Brave, and leaves Chrome's
-alone:
+If your code already uses the global `LanguageModel`, you can import the
+polyfill once instead. It defines `LanguageModel` and the tool classes in
+browsers that don't have them, such as Brave. Chrome keeps its own, so your
+code uses Chrome's model there:
 
 ```js
 import 'foundation-models-bridge/polyfill';
@@ -131,16 +176,39 @@ import 'foundation-models-bridge/polyfill';
 const session = await LanguageModel.create();
 ```
 
-The library is plain ES modules with no dependencies. Extensions can't import
-from `node_modules`, so bundle your code with esbuild, Rollup, Vite or a
-similar tool, as the [example](examples/popup) does.
+### Images
+
+On macOS 27 or later, prompts can include images. To send one, add an `image`
+input when you create the session:
+
+```js
+const session = await LanguageModel.create({
+  expectedInputs: [{ type: 'text' }, { type: 'image' }]
+});
+
+const reply = await session.prompt([
+  {
+    role: 'user',
+    content: [
+      { type: 'text', value: 'What is in this picture?' },
+      { type: 'image', value: await (await fetch(url)).blob() }
+    ]
+  }
+]);
+```
+
+An image can be a `Blob`, an `ArrayBuffer` or a typed array with the bytes of
+an image file, such as a PNG or JPEG. It can also be `ImageData` or anything
+else `createImageBitmap()` accepts, such as an `ImageBitmap`, a canvas or an
+`<img>` element. Only user messages can include images, and a request can't be
+larger than 32 MiB.
 
 ### Tools
 
-On macOS 27 the model can call tools that your extension runs. Declare them
-when you create the session, along with a `tool-call` output and a
-`tool-response` input. A prompt then resolves to a list: any text, followed by
-the calls. Run each call and send its result back as the next prompt:
+On macOS 27 or later, the model can call tools that your extension runs.
+Declare the tools, a `tool-call` output and a `tool-response` input when you
+create the session. A prompt then resolves to an array of any text followed by
+the tool calls. Run each call and send the results back in the next prompt:
 
 ```js
 import {
@@ -192,46 +260,16 @@ while (result.some(({ type }) => type === 'tool-call')) {
 }
 ```
 
-The session keeps the calls and their results in its history, so later
-prompts can refer to them. `promptStreaming()` yields the text as it arrives
-and then each call as a `{ type: 'tool-call', value }` object.
-
-### Ask for access
-
-The app only serves extensions the user has approved. `status()` tells you
-where the user stands, and `requestAccess()` opens the app with an approval
-prompt for your extension:
-
-```js
-import { requestAccess, status } from 'foundation-models-bridge';
-
-switch (await status()) {
-  case 'connected':
-    break; // Ready to use.
-  case 'not-approved':
-    button.addEventListener('click', requestAccess);
-    break;
-  case 'not-found':
-    break; // Ask the user to install the app.
-  case 'unreachable':
-    break; // The connection failed, for example because the app's host quit.
-}
-```
-
-Call `requestAccess()` from a click in an extension page, such as a popup or
-an options page. It throws in content scripts and the service worker: from a
-content script, the browser would ask the user whether the web page may open
-the app, so open one of your extension's pages instead. Once the user approves
-the extension, its next request goes through without a reload.
-
-`LanguageModel.availability()` returns `'unavailable'` whenever the app can't
-be reached, so use `status()` to find out why.
+The session keeps the calls and their results in its history.
+`promptStreaming()` yields the text, then each call as a
+`{ type: 'tool-call', value }` object. `call.arguments` is the parsed object
+the model generated for the tool's `inputSchema`.
 
 ### Content scripts
 
-Content scripts can't open native connections, so the library sends their
-requests through the service worker. Start the relay at the top level of the
-service worker:
+Content scripts can't use native messaging, so the library sends their
+requests through your service worker. To set this up, start the relay at the
+top level of the service worker:
 
 ```js
 import { startRelay } from 'foundation-models-bridge/relay';
@@ -239,107 +277,149 @@ import { startRelay } from 'foundation-models-bridge/relay';
 startRelay();
 ```
 
-Content scripts then use `LanguageModel` and `status()` as extension pages do.
-To ask for access, a content script has the service worker open an extension
-page, as the [example](examples/content-script) does with its options page.
+Content scripts can then use `LanguageModel` and `status()`. To ask for
+access, have the service worker open one of your extension's pages, as the
+[content script example](examples/content-script) does with its options page.
+
 Content scripts can't be ES modules, so bundle them as classic scripts, for
 example with esbuild's `--format=iife`.
 
-### Set up with a coding agent
-
-The repository includes an
-[agent skill](skills/foundation-models-bridge/SKILL.md) that adds the library
-to an extension. In Claude Code:
-
-```text
-/plugin install foundation-models-bridge --marketplace pottekkat/foundation-models-bridge
-```
-
-For other agents, run `npx skills add pottekkat/foundation-models-bridge`.
-
 ## Differences from Chrome's Prompt API
 
-The library follows the Prompt API as of
-[2d19aaf](https://github.com/webmachinelearning/prompt-api/tree/2d19aaf5b0),
-with these differences:
+The library implements the Prompt API specification as of
+[2d19aaf](https://github.com/webmachinelearning/prompt-api/tree/2d19aaf5b0).
+Some features work differently or not at all:
 
-- Images need macOS 27 or later, where Apple's framework first accepts them.
-  On macOS 26, `availability()` reports `unavailable` for an `image` input.
-  The library sends each image as bytes, so an image the browser can't draw
-  on an `OffscreenCanvas`, or bytes macOS can't decode, rejects with
-  `EncodingError`.
-- Audio rejects with `NotSupportedError` because Apple's framework has no
-  audio input.
-- Tools need macOS 27 or later, where a session can start from a
-  conversation that ends in tool output. On macOS 26, `availability()`
-  reports `unavailable` for a `tool-call` output. A tool's `inputSchema` is
-  limited the same way as a JSON Schema `responseConstraint`. Tool results can
-  hold text and objects; images and audio reject with `NotSupportedError`.
-- Prefilled assistant replies (`prefix: true`) reject with
-  `NotSupportedError`. Apple's API has no way to start a reply with given
-  text.
-- `responseConstraint` is limited to what Apple's guided generation can
-  express, and the rest rejects with `NotSupportedError`. A JSON Schema can
-  use what
-  [`DynamicGenerationSchema`](https://developer.apple.com/documentation/foundationmodels/dynamicgenerationschema)
-  can. A `RegExp` can use literal text, alternation, groups, quantifiers, `.`,
-  `\d` and `\w`, but not character classes such as `[a-z]`, anchors inside
-  the pattern, lookarounds or `\b`. A leading `^` and a trailing `$` are
-  fine: the model always writes a whole match, so the bridge drops them. In
-  `^a|b$` that leaves `a|b`, and either reply still matches the original. The
-  model follows the pattern's source and ignores its flags, and the reply is
-  then checked against the whole `RegExp`, so with `i` the model writes the
-  pattern's own case.
+| Feature                            | Support                                             |
+| ---------------------------------- | --------------------------------------------------- |
+| Text input and output              | Yes                                                 |
+| Image input                        | macOS 27 or later                                   |
+| Audio input                        | No                                                  |
+| Tools                              | macOS 27 or later, with text and object results     |
+| Prefilled replies (`prefix: true`) | No                                                  |
+| `responseConstraint`               | [A subset](#response-constraints)                   |
+| Context overflow                   | [Removes old turns](#context-overflow), like Chrome |
+| `topK`, `temperature`, `params()`  | [Yes, but deprecated](#sampling-parameters)         |
 
-The deprecated `topK`, `temperature` and `LanguageModel.params()` work as they
-do in Chrome extensions. Apple publishes no defaults or limits for them, so
-`params()` reports a `defaultTopK` of 40, a `maxTopK` of 128 (Chrome's), a
-`defaultTemperature` of 1 and a `maxTemperature` of 2, the temperature of the
-`most-creative` sampling mode. A session with a `samplingMode` reports the
-defaults as its `topK` and `temperature`, but the sampling mode decides how it
-samples.
+`availability()` returns `'unavailable'` for audio input, and on macOS 26 for
+image input and tools. `create()` and `prompt()` reject with
+`NotSupportedError` when they get something the table marks as unsupported.
 
-The other deprecated names that Chrome keeps for extensions are there too, so
-code written for Chrome extensions runs unchanged: `inputUsage`, `inputQuota`,
-`measureInputUsage()` and `onquotaoverflow` behave like `contextUsage`,
-`contextWindow`, `measureContextUsage()` and `oncontextoverflow`.
+### Response constraints
+
+Apple's guided generation supports only part of JSON Schema and regular
+expressions. A `responseConstraint` that uses anything else rejects with
+`NotSupportedError`.
+
+A JSON Schema, including a tool's `inputSchema`, can use:
+
+- `type`: `object`, `array`, `string`, `integer`, `number`, `boolean`, `null`
+  or an array of these
+- `properties` and `required` for objects. `additionalProperties` is allowed,
+  but the model never adds properties that aren't listed.
+- `items`, `minItems` and `maxItems` for arrays
+- `pattern` for strings
+- `minimum` and `maximum` for numbers and integers
+- `enum` and `const` with strings
+- `anyOf`, `$ref`, `$defs` and `definitions`
+- Annotations such as `title`, `description`, `examples` and `default`
+
+A `RegExp` can't use all regular expression syntax. Character classes such as
+`[a-z]` don't work, for example, and a pattern the model can't follow rejects
+with `NotSupportedError`. A leading `^` and a trailing `$` are fine. The model
+ignores the flags, but the library checks the reply against the full `RegExp`,
+flags included.
+
+### Context overflow
 
 When a prompt or `append()` doesn't fit in the context window, the session
-removes the oldest prompts, each with the replies after it, until it does. It
-keeps the initial prompts and fires `contextoverflow` and then
-`quotaoverflow`. The spec's prefill algorithm at 2d19aaf rejects any overflow
-with `QuotaExceededError` instead, but its explainer and Chrome remove old
-turns, and the library does what they do. It still rejects when the new input
-doesn't fit on its own. Each removal costs a few extra token counts, because
-the bridge counts with the app rather than adding up per-message counts.
+removes the oldest prompts and their replies until it fits. It keeps the
+initial prompts and tools, and fires `contextoverflow`, then the deprecated
+`quotaoverflow`. Chrome and the Prompt API explainer do the same, but the
+specification at 2d19aaf rejects with `QuotaExceededError` instead.
+
+The prompt rejects with `QuotaExceededError`, and the session removes nothing,
+if:
+
+- The new input doesn't fit even with only the initial prompts and tools.
+- The input fits, but the reply runs out of room.
+
+### Sampling parameters
+
+`topK`, `temperature` and `LanguageModel.params()` are deprecated but work as
+they do in Chrome extensions. Apple doesn't publish defaults or limits, so
+`params()` returns these values:
+
+| Parameter            | Value |
+| -------------------- | ----- |
+| `defaultTopK`        | 40    |
+| `maxTopK`            | 128   |
+| `defaultTemperature` | 1     |
+| `maxTemperature`     | 2     |
+
+Use `samplingMode` instead where you can. A session created with a
+`samplingMode` reports the default `topK` and `temperature`.
+
+### Deprecated names
+
+The other deprecated names Chrome keeps for extensions also work:
+`inputUsage`, `inputQuota`, `measureInputUsage()`, `onquotaoverflow` and the
+`quotaoverflow` event.
 
 ## How it works
 
-```text
-extension ──native messaging──▶ foundation-models-bridge-host ──▶ Foundation Models
-                                 (inside the app bundle)
-```
+```mermaid
+sequenceDiagram
+    autonumber
+    participant E as Your extension
+    participant B as Browser
+    box Foundation Models Bridge.app
+        participant A as Mac app
+        participant H as Host
+    end
+    participant M as Foundation Models
 
-Chrome starts `foundation-models-bridge-host`, a command-line tool inside the
-app, for each connection and talks to it over standard input and output. The
-host keeps no state. Each request carries the whole conversation, so a session
-survives the host exiting between requests.
+    rect rgba(127, 127, 127, 0.1)
+        Note over E,A: Once per extension
+        E->>A: requestAccess() opens the app
+        Note over A: The user clicks Allow
+        A->>B: Adds the extension to allowed_origins
+    end
+
+    rect rgba(127, 127, 127, 0.1)
+        Note over E,M: For each connection
+        E->>B: connectNative()
+        B->>B: Checks allowed_origins
+        B->>H: Starts the host
+        H->>H: Checks the approval again
+        E->>H: Prompt with the whole conversation
+        H->>M: LanguageModelSession
+        M-->>H: Reply as it's generated
+        H-->>E: Chunks, then the result
+        E-)H: Disconnects when idle, and the host exits
+    end
+```
 
 The app writes a
 [native messaging manifest](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host)
-for each browser, listing the approved extensions in `allowed_origins`. Chrome
-refuses to start the host for any other extension, and web pages can't reach it
-at all. The host also checks the approval list when it starts, and exits as
-soon as you remove the extension that started it.
+for each browser. Its `allowed_origins` lists the approved extensions, so the
+browser won't start the host for any other extension. Web pages can't reach
+the host at all.
+
+The host is a command-line tool inside the app. The browser starts one for
+each connection and talks to it over standard input and output. Each request
+carries the whole conversation, so the host keeps no state between requests.
+If you remove an extension's approval, its host exits.
 
 ## Examples
 
-- [`examples/popup`](examples/popup): a popup that streams a reply to a
-  prompt
-- [`examples/content-script`](examples/content-script): a content script that
-  sums up Wikipedia articles in one sentence
+The [`examples`](examples) folder has two extensions:
 
-To try one, build it:
+- [`popup`](examples/popup) streams a reply to a prompt in a popup.
+- [`content-script`](examples/content-script) sums up Wikipedia articles in
+  one sentence.
+
+To build one, run:
 
 ```sh
 cd examples/popup
@@ -347,35 +427,37 @@ npm install
 npm run build
 ```
 
-Then open `chrome://extensions`, turn on Developer mode, click **Load
-unpacked** and choose the example's folder. Each example asks for access the
-first time it runs.
+Then load the example's folder as an unpacked extension.
 
 ## Development
 
-The repository holds three parts:
+The repository has three parts:
 
-| Folder             | Contents                                                                                            |
-| ------------------ | --------------------------------------------------------------------------------------------------- |
-| `Sources`, `Tests` | The Swift package: the engine that runs the model, the native messaging host and the approval store |
-| `App`              | The Xcode project for the Mac app, which embeds the host                                            |
-| `js`               | The JavaScript library                                                                              |
+| Folder             | Contents                                                                   |
+| ------------------ | -------------------------------------------------------------------------- |
+| `Sources`, `Tests` | The Swift package: the engine, the native messaging host and the approvals |
+| `App`              | The Xcode project for the Mac app, which embeds the host                   |
+| `js`               | The JavaScript library                                                     |
 
-Run the tests:
+To run the tests:
 
 ```sh
 swift test
 cd js && npm install && npm test
 ```
 
-Build the app:
+To build the app, open `App/FoundationModelsBridge.xcodeproj` in Xcode 27 or
+later and run the `FoundationModelsBridge` scheme, or run:
 
 ```sh
 xcodebuild -project App/FoundationModelsBridge.xcodeproj -scheme FoundationModelsBridge build
 ```
 
-Pushing a `v*` tag builds the app ad hoc signed, zips it and drafts a GitHub
-release with the zip and its SHA-256 checksum.
+## Contributing
+
+Foundation Models Bridge doesn't accept pull requests. If you find a bug or
+want a feature, please
+[open an issue](https://github.com/pottekkat/foundation-models-bridge/issues).
 
 ## License
 

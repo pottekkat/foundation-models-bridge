@@ -1,11 +1,11 @@
 ---
 name: foundation-models-bridge
-description: Adds Apple's on-device language model to a Chrome extension with the foundation-models-bridge library. Use when a Chrome, Brave or Edge extension should prompt Apple Foundation Models or Apple Intelligence on macOS, or when the user mentions foundation-models-bridge.
+description: Adds Apple's on-device language model to a browser extension with the foundation-models-bridge library. Use when a Chrome, Brave or Edge extension should prompt Apple Foundation Models or Apple Intelligence on macOS, or when the user mentions foundation-models-bridge.
 ---
 
 # Foundation Models Bridge
 
-`foundation-models-bridge` gives a Manifest V3 extension a `LanguageModel` class shaped like Chrome's Prompt API, backed by Apple's on-device model through a Mac app the user installs and approves.
+`foundation-models-bridge` implements Chrome's Prompt API (`LanguageModel`) for Manifest V3 extensions, backed by Apple's on-device model through a Mac app the user installs and approves.
 
 ## Set up
 
