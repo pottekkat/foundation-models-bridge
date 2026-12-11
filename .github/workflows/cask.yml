@@ -1,0 +1,35 @@
+name: Cask
+
+# Points the Homebrew cask at a release once it's published. Releases start as
+# drafts, and their downloads only work after they're published.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  cask:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Update the cask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256=$(gh release download "$TAG" --pattern FoundationModelsBridge.zip.sha256 --output - | cut -d ' ' -f 1)
+          [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || { echo "Bad checksum: $sha256"; exit 1; }
+          sed -i \
+            -e "s/^  version \".*\"$/  version \"${TAG#v}\"/" \
+            -e "s/^  sha256 \".*\"$/  sha256 \"$sha256\"/" \
+            Casks/foundation-models-bridge.rb
+          git diff --exit-code && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: update the cask to $TAG"
+          git push

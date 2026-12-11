@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: swift test
       # Signed ad hoc: the project has no Developer ID, so the app isn't
-      # notarized and users clear the quarantine flag once, as the README says.
+      # notarized. The cask and install.sh clear the quarantine flag.
       - run: >
           xcodebuild build
           -project App/FoundationModelsBridge.xcodeproj

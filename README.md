@@ -39,6 +39,25 @@ into macOS.
 
 ### App
 
+Install the app with [Homebrew](https://brew.sh), then open it:
+
+```sh
+brew tap pottekkat/foundation-models-bridge https://github.com/pottekkat/foundation-models-bridge
+brew install --cask pottekkat/foundation-models-bridge/foundation-models-bridge
+```
+
+Or run the install script, which puts the latest release in your Applications
+folder and opens it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pottekkat/foundation-models-bridge/main/install.sh | sh
+```
+
+The app isn't notarized by Apple. Both methods remove the quarantine flag
+macOS adds to downloads, so the app opens without a Gatekeeper warning.
+
+To install it yourself:
+
 1. Download `FoundationModelsBridge.zip` from
    [Releases](https://github.com/pottekkat/foundation-models-bridge/releases)
    and unzip it.
@@ -49,6 +68,9 @@ into macOS.
    xattr -dr com.apple.quarantine "/Applications/Foundation Models Bridge.app"
    ```
 
+   Or open the app, click Done, and click Open Anyway in System Settings >
+   Privacy & Security.
+
 4. Open the app.
 
 Opening the app writes a native messaging manifest for each supported browser
@@ -56,7 +78,13 @@ it finds. If you move the app or install a browser later, open the app again.
 
 ### Uninstall
 
-To uninstall the app, quit it, move it to the Trash and delete:
+If you installed the app with Homebrew, run:
+
+```sh
+brew uninstall --zap --cask foundation-models-bridge
+```
+
+Otherwise, quit the app, move it to the Trash and delete:
 
 - `~/Library/Application Support/io.github.pottekkat.FoundationModelsBridge`
 - `io.github.pottekkat.foundation_models_bridge.json` in each browser's
